@@ -1,6 +1,6 @@
 #' Generalized APC stochastic mortality model
 #'
-#' A Generalized Age-Period-Cohort (GAPC) stochastic mortality mode is defined
+#' A Generalized Age-Period-Cohort (GAPC) stochastic mortality model is defined
 #' in Villegas et al. (2018). The StMoMo package is used to fit the model. Separate
 #' functions are available to fit various special cases of the GAPC model.
 #'
@@ -30,9 +30,14 @@
 #' to produce a model that is suitable for full age ranges and captures the cohort effect.
 #'
 #' Each of these functions returns a GAPC model applied to the formula's response
-#' variable as a function of age.
+#' variable as a function of age. Use `autoplot()` on the fitted models to plot
+#' their age, period and cohort components.
 #' The model will optionally call \code{\link[StMoMo]{genWeightMat}} with arguments `clip` and `zeroCohorts`.
 #' All other arguments are passed to \code{\link[StMoMo]{StMoMo}}.
+#'
+#' [forecast()] gives point forecasts only for these models. Use
+#' `forecast(..., simulate = TRUE)` to obtain forecast distributions and
+#' prediction intervals.
 #'
 #' @aliases report.GAPC
 #' @seealso [LC()]
@@ -75,7 +80,7 @@
 #' @references Renshaw, AE, and Haberman, S (2011). A comparative study of
 #' parametric mortality projection models.
 #' *Insurance: Mathematics and Economics*, **48**(1), 35–55.
-#' <doi:10.1016/j. insmatheco.2010.09.003>
+#' <doi:10.1016/j.insmatheco.2010.09.003>
 #' @references Villegas, AM, Millossovich, P, and Kaishev, VK (2018).
 #' StMoMo: An R package for stochastic mortality modelling.
 #' *Journal of Statistical Software*, **84**(3), 1-38.
@@ -99,6 +104,9 @@
 #' gapc |>
 #'   dplyr::select(cbd2) |>
 #'   report()
+#' gapc |>
+#'   dplyr::select(cbd2) |>
+#'   autoplot()
 #' @export
 GAPC <- function(
   formula,
@@ -209,8 +217,7 @@ RH <- function(
     gc,
     wxt,
     ages,
-    cohortAgeFun,
-    approxConst
+    cohortAgeFun
   ) {
     c1 <- mean(kt[1, ], na.rm = TRUE)
     ax <- ax + c1 * bx[, 1]
@@ -237,8 +244,7 @@ RH <- function(
       gc,
       wxt,
       ages,
-      cohortAgeFun,
-      FALSE
+      cohortAgeFun
     )
   }
 
@@ -411,8 +417,19 @@ train_stmomo <- function(
   zeroCohorts = NULL,
   ...
 ) {
+  # StMoMo models need consecutive years, e.g. to compute cohorts as year - age
+  itv <- unclass(tsibble::interval(.data))
+  steps <- unlist(itv[setdiff(names(itv), c("year", "unit"))])
+  if (any(steps != 0) || itv$year + itv$unit != 1) {
+    stop(
+      "GAPC models require annual data (consecutive years), but the data have an interval of ",
+      format(tsibble::interval(.data)),
+      ".",
+      call. = FALSE
+    )
+  }
+
   # Variable names
-  indexvar <- index_var(.data)
   vvar <- vital_var_list(.data)
   measures <- measured_vars(.data)
   measures <- measures[!(measures %in% c(vvar$age, vvar$population))]
@@ -421,7 +438,7 @@ train_stmomo <- function(
   # Compute StMoMo model
   model <- StMoMo::StMoMo(...)
   data2 <- vital_to_stmomo(.data)
-  if (model$link == "logit" & any(data2$Dxt / data2$Ext > 1)) {
+  if (model$link == "logit" && any(data2$Dxt / data2$Ext > 1, na.rm = TRUE)) {
     stop(
       "Mortality rates must be less than 1 for logit link.
     Perhaps you need to use initial rather than central population values."
@@ -435,7 +452,8 @@ train_stmomo <- function(
       clip = clip,
       zeroCohorts = zeroCohorts
     )
-    miss <- is.na(data2$Dxt / data2$Ext)
+    # Zero weight for missing rates and for deaths with no exposure
+    miss <- !is.finite(data2$Dxt / data2$Ext)
     wxt[miss] <- 0
     data2$Dxt[miss] <- 0
     data2$Ext[miss] <- 1
@@ -454,10 +472,22 @@ train_stmomo <- function(
   out$data$series <- sex
   out$data$label <- "vital"
 
+  # Fitted rates (ages in rows, years in columns) in long form
+  indexvar <- index_var(.data)
+  fits <- tibble(
+    !!indexvar := rep(data2$years, each = length(data2$ages)),
+    !!vvar$age := rep(data2$ages, length(data2$years)),
+    .fitted = c(fitted(out, type = "rates"))
+  )
+  fits <- as_tibble(.data)[c(indexvar, vvar$age, measures)] |>
+    left_join(fits, by = c(indexvar, vvar$age))
+  fits$.innov <- fits[[measures]] - fits$.fitted
+  fits[[measures]] <- NULL
+
   structure(
     list(
       model = out,
-      fitted = fitted(out),
+      fitted = fits,
       nobs = sum(!is.na(.data[[measures]]))
     ),
     class = "GAPC"
@@ -477,24 +507,31 @@ forecast.GAPC <- function(
   times = 5000,
   ...
 ) {
-  # Uncertainty does not work here. Users should call with simulate = TRUE for PI
-  warning("Use simulate = TRUE to get distributional forecasts")
+  # StMoMo gives point forecasts only. Distributions need simulate = TRUE
+  rlang::inform(
+    "GAPC forecasts are point forecasts only. Use `simulate = TRUE` for forecast distributions.",
+    .frequency = "once",
+    .frequency_id = "vital_gapc_point_forecasts"
+  )
   indexvar <- index_var(new_data)
+  agevar <- age_var(new_data)
   h <- length(unique(new_data[[indexvar]]))
-  pred <- forecast(object$model, h = h)
+  # StMoMo drops the years when h = 1, so forecast at least 2 years
+  pred <- forecast(object$model, h = max(2, h))
   df <- as.data.frame(pred$rates) |>
     mutate(age = pred$ages) |>
     pivot_longer(-age, names_to = "year", values_to = ".mean")
-  df <- df[, c("year", "age", ".mean")]
-  colnames(df)[1:2] <- colnames(new_data)
-  df$Year <- as.numeric(df$Year)
-  if (any(sort(unique(df$Year)) != sort(unique(new_data$Year)))) {
+  df$year <- as.numeric(df$year)
+  df <- df[df$year %in% new_data[[indexvar]], ]
+  if (!setequal(df$year, new_data[[indexvar]])) {
     stop("Years don't match")
   }
-  if (any(sort(unique(df$Age)) != sort(unique(new_data$Age)))) {
+  if (!setequal(df$age, new_data[[agevar]])) {
     stop("Ages don't match")
   }
-  left_join(new_data, df, by = c("Age", "Year")) |>
+  df <- df[, c("year", "age", ".mean")]
+  colnames(df)[1:2] <- c(indexvar, agevar)
+  left_join(new_data, df, by = c(agevar, indexvar)) |>
     dplyr::pull(.mean) |>
     distributional::dist_degenerate()
 }
@@ -508,11 +545,14 @@ generate.GAPC <- function(
   times = 1,
   ...
 ) {
+  if (bootstrap) {
+    stop("Bootstrapped simulations are not available for GAPC models. Use bootstrap = FALSE.")
+  }
   agevar <- age_var(new_data)
   indexvar <- index_var(new_data)
   h <- length(unique(new_data[[indexvar]]))
   if (times != length(unique(new_data$.rep))) {
-    stop("We have a problem")
+    stop("`times` must equal the number of replicates (`.rep`) in `new_data`")
   }
   pred <- stats::simulate(x$model, nsim = times, h = max(2, h))
   df <- as.data.frame(pred$rates) |>
@@ -523,8 +563,8 @@ generate.GAPC <- function(
       year = as.numeric(sub("\\.\\d*$", "", year))
     )
   df <- df[, c(".rep", "year", "age", ".sim")]
-  colnames(df)[1:3] <- colnames(new_data)
-  left_join(new_data, df, by = c(".rep", "Year", "Age"))
+  colnames(df)[2:3] <- c(indexvar, agevar)
+  left_join(new_data, df, by = c(".rep", indexvar, agevar))
 }
 
 #' @export
@@ -539,7 +579,13 @@ glance.GAPC <- function(x, ...) {
 
 #' @export
 tidy.GAPC <- function(x, ...) {
-  return(NULL)
+  index <- colnames(x$fitted)[1]
+  agevar <- colnames(x$fitted)[2]
+  tidy_coefficients(
+    gapc_by_x(x$model, agevar),
+    gapc_by_t(x$model, index),
+    gapc_by_c(x$model)
+  )
 }
 
 #' @export
@@ -565,6 +611,7 @@ vital_to_stmomo <- function(.data) {
   }
   ages <- sort(unique(.data[[vvar$age]]))
   years <- sort(unique(.data[[indexvar]]))
+  check_complete_grid(.data, vvar$age, indexvar)
   .data <- dplyr::arrange(
     as_tibble(.data),
     !!rlang::sym(indexvar),
@@ -586,84 +633,118 @@ vital_to_stmomo <- function(.data) {
 
 #' @export
 time_components.GAPC <- function(object, ...) {
-  modelname <- attributes(object)$model
-  index <- index_var(object[[modelname]][[1]]$data)
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    ) |>
-    as_tibble()
-  object[[modelname]] <- NULL
-  keys <- head(colnames(object), -1)
-  object$out <- lapply(object$out, function(x) {
-    kt <- t(x$kt)
-    if (NCOL(kt) > 1) {
-      colnames(kt) <- paste0("k", seq(NCOL(kt)), "t")
-    } else {
-      colnames(kt) <- "kt"
-    }
-    yr <- tibble(Year = x$years)
-    colnames(yr) <- index
-    dplyr::bind_cols(yr, kt)
-  })
-  object |>
-    tidyr::unnest("out") |>
-    as_tsibble(index = index, key = all_of(keys))
+  index <- index_var(first_fit(object)$data)
+  unnest_time_components(object, function(x) gapc_by_t(x, index), index)
 }
-
 
 #' @export
 age_components.GAPC <- function(object, ...) {
-  modelname <- attributes(object)$model
-  agevar <- age_var(object[[modelname]][[1]]$data)
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    ) |>
-    as_tibble()
-  object[[modelname]] <- NULL
-  object$out <- lapply(object$out, function(x) {
-    bx <- x$bx
-    if (NCOL(bx) > 1 | !is.null(x$b0x)) {
-      colnames(bx) <- paste0("b", seq(NCOL(bx)), "x")
-    } else {
-      colnames(bx) <- "bx"
-    }
-    ax <- tibble(Age = x$ages, ax = x$ax, b0x = x$b0x)
-    colnames(ax)[1] <- agevar
-    dplyr::bind_cols(ax, bx)
-  })
-  object |>
-    tidyr::unnest("out")
+  agevar <- age_var(first_fit(object)$data)
+  unnest_components(object, function(x) gapc_by_x(x, agevar))
 }
 
 #' @export
 cohort_components.GAPC <- function(object, ...) {
-  modelname <- attributes(object)$model
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    ) |>
-    as_tibble()
-  object[[modelname]] <- NULL
-  keys <- head(colnames(object), -1)
-  object$out <- lapply(object$out, function(x) {
-    tibble(Birth_Year = as.integer(names(x$gc)), gc = x$gc)
-  })
-  object |>
-    tidyr::unnest("out") |>
-    as_tsibble(index = Birth_Year, key = all_of(keys))
+  unnest_time_components(object, gapc_by_c, "Birth_Year")
 }
 
+# Period indexes of a fitted StMoMo model, by time
+gapc_by_t <- function(x, index) {
+  kt <- t(x$kt)
+  if (NCOL(kt) > 1) {
+    colnames(kt) <- paste0("k", seq(NCOL(kt)), "t")
+  } else {
+    colnames(kt) <- "kt"
+  }
+  yr <- tibble(Year = x$years)
+  colnames(yr) <- index
+  dplyr::bind_cols(yr, kt)
+}
 
-utils::globalVariables(c(
-  "Birth_Year",
-  "age",
-  "year"
-))
+# Age functions of a fitted StMoMo model, by age
+gapc_by_x <- function(x, agevar) {
+  bx <- x$bx
+  if (NCOL(bx) > 1 || !is.null(x$b0x)) {
+    colnames(bx) <- paste0("b", seq(NCOL(bx)), "x")
+  } else {
+    colnames(bx) <- "bx"
+  }
+  ax <- tibble(Age = x$ages, ax = x$ax, b0x = x$b0x)
+  colnames(ax)[1] <- agevar
+  dplyr::bind_cols(ax, bx)
+}
+
+# Cohort effects of a fitted StMoMo model, by year of birth
+gapc_by_c <- function(x) {
+  tibble(Birth_Year = as.integer(names(x$gc)), gc = x$gc)
+}
+
+#' @export
+autoplot.GAPC <- function(object, ...) {
+  fit <- first_fit(object)
+  agevar <- age_var(fit$data)
+  obj_x <- age_components(object)
+  obj_time <- time_components(object)
+  index <- index_var(obj_time)
+  keys <- setdiff(colnames(as_tibble(object)), attributes(object)$model)
+
+  # Each column pairs an age function (top) with the index it multiplies (bottom)
+  kvars <- setdiff(colnames(obj_time), c(keys, index))
+  bvars <- if (length(kvars) == 1L) {
+    intersect(c("bx", "b1x"), colnames(obj_x))
+  } else {
+    paste0("b", seq_along(kvars), "x")
+  }
+  top <- lapply(bvars, function(b) gapc_age_panel(obj_x, agevar, b, keys))
+  bottom <- map2(kvars, bvars, function(k, b) {
+    key_plot(obj_time, sym(index), k, keys) +
+      ggplot2::ylab(gapc_index_label(obj_x, k, b))
+  })
+  # Cohort effect, against year of birth
+  if (!is.null(fit$fit$model$gc)) {
+    top <- c(top, list(gapc_age_panel(obj_x, agevar, "b0x", keys)))
+    bottom <- c(bottom, list(
+      key_plot(cohort_components(object), sym("Birth_Year"), "gc", keys) +
+        ggplot2::labs(x = "Birth year", y = gapc_index_label(obj_x, "gc", "b0x"))
+    ))
+  }
+  # Static age function, with the legend beneath it as in the LC plot.
+  # Without one, put the legend in the top left if that space is blank.
+  if ("ax" %in% colnames(obj_x)) {
+    top <- c(list(key_plot(obj_x, sym(agevar), "ax", keys)), top)
+    bottom <- c(list(patchwork::guide_area()), bottom)
+  } else if (inherits(top[[1]], "spacer")) {
+    top[[1]] <- patchwork::guide_area()
+  }
+  patchwork::wrap_plots(c(top, bottom), nrow = 2) +
+    patchwork::plot_layout(guides = "collect")
+}
+
+# Value of an age function that does not vary with age, or NULL if it varies
+constant_age_function <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) > 0 && all(abs(x - x[1]) <= 1e-8 * max(1, abs(x[1])))) {
+    x[1]
+  } else {
+    NULL
+  }
+}
+
+# Plot an age function, or leave a blank space if it is constant
+gapc_age_panel <- function(obj_x, agevar, b, keys) {
+  if (is.null(constant_age_function(obj_x[[b]]))) {
+    key_plot(obj_x, sym(agevar), b, keys)
+  } else {
+    patchwork::plot_spacer()
+  }
+}
+
+# Label an index, noting the value of its age function when that is constant
+gapc_index_label <- function(obj_x, k, b) {
+  value <- constant_age_function(obj_x[[b]])
+  if (is.null(value)) {
+    k
+  } else {
+    paste0(k, " (", b, " = ", format(signif(value, 4)), ")")
+  }
+}

@@ -11,7 +11,7 @@
 #' @param point_forecast A list of functions used to compute point forecasts from the forecast distribution.
 #' @param simulate If  `TRUE`, then forecast distributions are computed using simulation from a parametric model.
 #' @param bootstrap If `TRUE`, then forecast distributions are computed using simulation with resampling.
-#' @param times The number of sample paths to use in estimating the forecast distribution when `bootstrap = TRUE`.
+#' @param times The number of sample paths to use in estimating the forecast distribution when `simulate = TRUE` or `bootstrap = TRUE`.
 #' @param ... Additional arguments passed to the specific model method.
 #' @author Rob J Hyndman and Mitchell O'Hara-Wild
 #'
@@ -51,23 +51,28 @@ forecast.mdl_vtl_df <- function(
     )
     h <- NULL
   }
-  vvars <- vital_vars(object[[mdls[1]]][[1]]$data)
+  vvars <- unlist(mable_vital_vars(object))
   kv <- c(key_vars(object), ".model")
   if (!is.null(new_data)) {
     object <- bind_new_data(object, new_data)
   }
-  object <- dplyr::mutate_at(
+  new_data <- object[["new_data"]]
+  dots <- list2(...)
+  object <- mutate(
     as_tibble(object),
-    mdls,
-    forecast,
-    new_data = object[["new_data"]],
-    h = h,
-    point_forecast = point_forecast,
-    simulate = simulate,
-    bootstrap = bootstrap,
-    times = times,
-    ...,
-    key_data = key_data(object)
+    across(all_of(mdls), function(x) {
+      exec(
+        forecast,
+        x,
+        new_data = new_data,
+        h = h,
+        point_forecast = point_forecast,
+        simulate = simulate,
+        bootstrap = bootstrap,
+        times = times,
+        !!!dots
+      )
+    })
   )
   object <- tidyr::pivot_longer(
     object,
@@ -120,27 +125,30 @@ forecast.mdl_vtl_ts <- function(
   } else {
     resp_vars
   }
-  attrs <- attributes(new_data)
   agevar <- age_var(new_data)
   if (NROW(new_data) == 0) {
     new_data[[dist_col]] <- distributional::new_dist(dimnames = resp_vars)
     return(build_vital_fable(
       new_data,
       response = resp_vars,
-      distribution = !!sym(dist_col),
+      distribution = dist_col,
       vitals = vital_vars(object$data)
     ))
   }
-  if (simulate || bootstrap) {
-    fc <- generate(object, new_data, bootstrap = bootstrap, times = times, ...)
-    fc <- unname(split(
-      object$transformation[[1]](fc[[".sim"]]),
-      list(fc[[index_var(fc)]], fc[[agevar]])
-    ))
-    fc <- distributional::dist_sample(fc)
+  simulated <- simulate || bootstrap
+  if (simulated) {
+    # Simulations are already back-transformed. Collect them for each row
+    sims <- generate(object, new_data, bootstrap = bootstrap, times = times, ...)
+    rows <- paste(new_data[[idx]], new_data[[agevar]])
+    fc <- split(
+      sims[[".sim"]],
+      factor(paste(sims[[idx]], sims[[agevar]]), levels = rows)
+    )
+    fc <- distributional::dist_sample(unname(fc))
   } else {
+    filled <- fill_forecast_times(new_data, object$data)
     object$model$stage <- "forecast"
-    object$model$add_data(new_data)
+    object$model$add_data(filled$data)
     specials <- tryCatch(
       parse_model_rhs(object$model),
       error = function(e) {
@@ -158,57 +166,56 @@ Does your model require extra variables to produce forecasts?",
     object$model$stage <- NULL
     fc <- forecast(
       object$fit,
-      new_data,
+      filled$data,
       specials = specials,
       times = times,
       ...
-    )
+    )[filled$rows]
   }
-  bt <- map(object$transformation, function(x) {
-    trans <- x %@% "inverse"
-    inv_trans <- `attributes<-`(x, NULL)
-    req_vars <- setdiff(all.vars(body(trans)), names(formals(trans)))
-    if (any(req_vars %in% names(new_data))) {
-      trans <- lapply(
-        vctrs::vec_chop(new_data[req_vars]),
-        function(transform_data) {
-          set_env(
-            trans,
-            new_environment(
-              transform_data,
-              get_env(trans)
-            )
-          )
-        }
-      )
-      attr(trans, "inverse") <- lapply(
-        vctrs::vec_chop(new_data[req_vars]),
-        function(transform_data) {
-          set_env(
-            inv_trans,
-            new_environment(
-              transform_data,
-              get_env(inv_trans)
-            )
-          )
-        }
-      )
-      trans
-    } else {
-      structure(list(trans), inverse = list(inv_trans))
-    }
-  })
   is_transformed <- vapply(
-    bt,
-    function(x) !is_symbol(body(x[[1]])),
+    object$transformation,
+    function(x) !is_symbol(body(x %@% "inverse")),
     logical(1L)
   )
-  if (length(bt) > 1) {
-    if (any(is_transformed)) {
-      abort("Transformations of multivariate forecasts are not yet supported")
-    }
+  if (length(is_transformed) > 1 && any(is_transformed)) {
+    abort("Transformations of multivariate forecasts are not yet supported")
   }
-  if (any(is_transformed)) {
+  # Back-transform forecast distributions (simulations already are)
+  if (any(is_transformed) && !simulated) {
+    bt <- map(object$transformation, function(x) {
+      trans <- x %@% "inverse"
+      inv_trans <- `attributes<-`(x, NULL)
+      req_vars <- setdiff(all.vars(body(trans)), names(formals(trans)))
+      if (any(req_vars %in% names(new_data))) {
+        trans <- lapply(
+          vctrs::vec_chop(new_data[req_vars]),
+          function(transform_data) {
+            set_env(
+              trans,
+              new_environment(
+                transform_data,
+                get_env(trans)
+              )
+            )
+          }
+        )
+        attr(trans, "inverse") <- lapply(
+          vctrs::vec_chop(new_data[req_vars]),
+          function(transform_data) {
+            set_env(
+              inv_trans,
+              new_environment(
+                transform_data,
+                get_env(inv_trans)
+              )
+            )
+          }
+        )
+        trans
+      } else {
+        structure(list(trans), inverse = list(inv_trans))
+      }
+    })
     if (identical(unique(dist_types(fc)), "dist_sample")) {
       fc <- distributional::dist_sample(.mapply(
         exec,
@@ -236,7 +243,7 @@ Does your model require extra variables to produce forecasts?",
   new_data[names(point_fc)] <- point_fc
   cn <- c(dist_col, names(point_fc))
   fbl <- tsibble::build_tsibble_meta(
-    as_tibble(new_data)[unique(c(idx, agevar, cn, mv))],
+    as_tibble(new_data)[unique(c(idx, key_vars(new_data), cn, mv))],
     key_data(new_data),
     index = idx,
     index2 = idx,
@@ -262,14 +269,54 @@ make_future_data <- function(.data, h = NULL) {
   }
   out <- tsibble::new_data(.data, round(n))
   indexvar <- index_var(out)
+  # Keep the type of the index (e.g. integer years)
+  out[[indexvar]] <- vctrs::vec_cast(out[[indexvar]], .data[[indexvar]])
   agevar <- age_var(.data)
-  ages <- .data[[agevar]] |>
-    unique() |>
-    sort()
-  out <- tidyr::expand_grid(as_tibble(out), ages)
-  colnames(out)[colnames(out) == "ages"] <- agevar
-  as_tsibble(out, index = indexvar, key = agevar) |>
+  # Every future time for each age (and age group label)
+  age_keys <- union(agevar, key_vars(.data))
+  ages <- dplyr::distinct(as_tibble(.data)[age_keys])
+  ages <- ages[order(ages[[agevar]]), ]
+  out <- tidyr::expand_grid(unique(as_tibble(out)[indexvar]), ages)
+  as_tsibble(out, index = indexvar, key = all_of(age_keys)) |>
     as_vital(.age = agevar)
+}
+
+# Forecasts are computed from the end of the training data, so add rows for
+# any times missing between then and the end of new_data, copied from the first
+# time in new_data. Returns the completed data and the positions of the rows of
+# new_data within it.
+fill_forecast_times <- function(new_data, train) {
+  idx <- index_var(new_data)
+  times <- new_data[[idx]]
+  last <- max(train[[index_var(train)]])
+  if (min(times) <= last) {
+    abort("`new_data` must only contain times after the end of the training data.")
+  }
+  # Step forward by the interval of the training data (e.g. 5 for 5-yearly data)
+  step <- tsibble::default_time_units(tsibble::interval(train))
+  nsteps <- round(as.numeric(max(times) - last) / step)
+  missing <- last + step * seq_len(nsteps)
+  missing <- missing[!(missing %in% times)]
+  if (length(missing) == 0L) {
+    return(list(data = new_data, rows = seq_len(NROW(new_data))))
+  }
+  first <- as_tibble(new_data)[times == min(times), ]
+  extra <- lapply(missing, function(time) {
+    first[[idx]] <- vctrs::vec_cast(time, times)
+    first
+  })
+  keys <- key_vars(new_data)
+  full <- vctrs::vec_rbind(as_tibble(new_data), !!!extra) |>
+    build_tsibble(
+      index = !!idx,
+      key = !!keys,
+      interval = tsibble::interval(train)
+    ) |>
+    restore_vital(vital_var_list(new_data))
+  row_id <- function(x) {
+    do.call(paste, unname(as.list(as_tibble(x)[c(idx, keys)])))
+  }
+  list(data = full, rows = match(row_id(new_data), row_id(full)))
 }
 
 compute_point_forecasts <- function(distribution, measures) {
@@ -278,5 +325,3 @@ compute_point_forecasts <- function(distribution, measures) {
 calc <- function(f, ...) {
   f(...)
 }
-
-globalVariables(c("agedf", "timedf", ".mean", "Year", "Mortality", "fc"))

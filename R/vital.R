@@ -60,12 +60,29 @@ vital <- function(
     )
 }
 
-# This rebuilds a vital, usually just to reattach vital attributes
+# This rebuilds a vital when index or key are given,
+# otherwise it just reattaches the vital attributes.
+# Vital variables not given in ... are kept from x.
 #' @export
-as_vital.vital <- function(x, index, keys, ...) {
-  as_tibble(x) |>
-    as_tsibble(index = !!enquo(index), key = !!enquo(keys)) |>
-    as_vital(...)
+as_vital.vital <- function(x, index, key, ...) {
+  vvar <- vital_var_list(x)
+  dots <- list2(...)
+  vital_args <- list(
+    .age = vvar$age,
+    .sex = vvar$sex,
+    .deaths = vvar$deaths,
+    .births = vvar$births,
+    .population = vvar$population
+  )
+  dots <- c(dots, vital_args[setdiff(names(vital_args), names(dots))])
+  if (missing(index) && missing(key)) {
+    return(exec(as_vital.tbl_ts, x, !!!dots))
+  }
+  index <- if (missing(index)) sym(index_var(x)) else enquo(index)
+  key <- if (missing(key)) key_vars(x) else enquo(key)
+  out <- as_tibble(x) |>
+    as_tsibble(index = !!index, key = !!key)
+  exec(as_vital, out, !!!dots)
 }
 
 #' Coerce to a vital object
@@ -77,7 +94,8 @@ as_vital.vital <- function(x, index, keys, ...) {
 #' functions, including age, sex, births, deaths and population.
 #'
 #' @param x Object to be coerced to a vital format.
-#' @param ... Other arguments passed on to [tsibble::as_tsibble()].
+#' @param ... Other arguments passed to methods. For data frames, these are
+#' passed on to [tsibble::as_tsibble()].
 #'
 #' @return A tsibble with class \code{vital}.
 #' @author Rob J Hyndman
@@ -100,22 +118,22 @@ as_vital.demogdata <- function(x, sex_groups = TRUE, ...) {
   pop_included <- ("pop" %in% names(x))
   # Avoid CRAN error check by declaring variables
   Year <- Age <- AgeGroup <- Exposure <- Group <- Rates <- Mortality <- Fertility <- NULL
-  if (rates_included) {
-    rates <- NULL
-    for (i in seq_along(x$rate)) {
-      tmp <- x$rate[[i]] |>
-        tsibble::as_tibble() |>
-        mutate(
-          AgeGroup = rownames(x$rate[[i]]),
-          Age = x$age
+  # Turn a list of age x year matrices (one per group) into a long tibble
+  long_groups <- function(mats, values_to) {
+    purrr::imap(mats, function(m, group) {
+      tibble::as_tibble(m) |>
+        mutate(AgeGroup = rownames(m), Age = x$age) |>
+        tidyr::pivot_longer(
+          -c(AgeGroup, Age),
+          names_to = "Year",
+          values_to = values_to
         ) |>
-        tidyr::gather(key = "Year", value = "Rates", -AgeGroup, -Age) |>
-        mutate(
-          Year = as.numeric(Year),
-          Group = names(x$rate)[i]
-        )
-      rates <- rbind(rates, tmp)
-    }
+        mutate(Year = as.numeric(Year), Group = group)
+    }) |>
+      dplyr::bind_rows()
+  }
+  if (rates_included) {
+    rates <- long_groups(x$rate, "Rates")
     # Assume Inf rates are due to 0/0
     rates <- rates |>
       mutate(Rates = if_else(Rates == Inf, NA_real_, Rates))
@@ -130,29 +148,15 @@ as_vital.demogdata <- function(x, sex_groups = TRUE, ...) {
     }
   }
   if (pop_included) {
-    pop <- NULL
-    for (i in seq_along(x$pop)) {
-      tmp <- x$pop[[i]] |>
-        as_tibble() |>
-        mutate(
-          AgeGroup = rownames(x$pop[[i]]),
-          Age = x$age
-        ) |>
-        tidyr::gather(key = "Year", value = "Exposure", -AgeGroup, -Age) |>
-        mutate(
-          Year = as.numeric(Year),
-          Group = names(x$pop)[i]
-        )
-      pop <- rbind(pop, tmp)
-    }
+    pop <- long_groups(x$pop, "Exposure")
   }
-  if (rates_included & pop_included) {
+  if (rates_included && pop_included) {
     output <- dplyr::full_join(
       rates,
       pop,
       by = c("Group", "Year", "AgeGroup", "Age")
     )
-    if ("Mortality" %in% colnames(output) & "Exposure" %in% colnames(output)) {
+    if ("Mortality" %in% colnames(output) && "Exposure" %in% colnames(output)) {
       output <- output |>
         mutate(
           Deaths = if_else(is.na(Mortality), 0, Exposure * Mortality),
@@ -163,7 +167,7 @@ as_vital.demogdata <- function(x, sex_groups = TRUE, ...) {
           )
         )
     } else if (
-      "Fertility" %in% colnames(output) & "Exposure" %in% colnames(output)
+      "Fertility" %in% colnames(output) && "Exposure" %in% colnames(output)
     ) {
       output <- output |>
         mutate(
@@ -175,6 +179,12 @@ as_vital.demogdata <- function(x, sex_groups = TRUE, ...) {
           )
         )
     }
+  } else if (rates_included) {
+    output <- rates
+  } else if (pop_included) {
+    output <- pop
+  } else {
+    stop("No rates or population found in demogdata object")
   }
   output <- output |>
     select(Year, AgeGroup, Age, Group, dplyr::everything()) |>
@@ -216,7 +226,9 @@ as_vital.demogdata <- function(x, sex_groups = TRUE, ...) {
 #' @param .deaths Character string with name of deaths variable
 #' @param .births Character string with name of births variable
 #' @param .population Character string with name of population variable
-#' @param reorder Logical indicating if the variables should be reordered.
+#' @param reorder Logical indicating if the rows should be sorted by the index,
+#' the keys other than age, and then age. The default is `TRUE` for data frames
+#' and `FALSE` for tsibbles.
 #' @rdname as_vital
 #' @export
 as_vital.tbl_ts <- function(
@@ -229,75 +241,38 @@ as_vital.tbl_ts <- function(
   reorder = FALSE,
   ...
 ) {
-  # Add attributes to x to identify the various variables
-  vnames <- colnames(x)
-  if (!is.null(.age)) {
-    if (!(.age %in% vnames)) {
-      .age <- NULL
-    }
-  }
-  if (!is.null(.sex)) {
-    if (!(.sex %in% vnames)) {
-      .sex <- NULL
-    }
-  }
-  if (!is.null(.births)) {
-    if (!(.births %in% vnames)) {
-      .births <- NULL
-    }
-  }
-  if (!is.null(.deaths)) {
-    if (!(.deaths %in% vnames)) {
-      .deaths <- NULL
-    }
-  }
-  if (!is.null(.population)) {
-    if (!(.population %in% vnames)) {
-      .population <- NULL
-    }
-  }
-  attr(x, "vital") <- c(
+  # Add attributes to x to identify the various variables,
+  # dropping any that are not in x
+  vvar <- list(
     age = .age,
     sex = .sex,
     deaths = .deaths,
     births = .births,
     population = .population
   )
-  # Add additional class
-  class(x) <- c("vital", class(x))
+  vvar <- vvar[vapply(vvar, function(v) isTRUE(v %in% colnames(x)), logical(1L))]
+  attr(x, "vital") <- unlist(vvar)
+  # Add additional class, keeping grouping classes first
+  cls <- setdiff(class(x), c("grouped_vital", "vital"))
+  if (is_grouped_ts(x)) {
+    grouped <- grepl("^grouped", cls)
+    class(x) <- c("grouped_vital", cls[grouped], "vital", cls[!grouped])
+  } else {
+    class(x) <- c("vital", cls)
+  }
   # Check class of variables
-  if (!is.null(.age)) {
-    if (!is.numeric(x[[.age]])) {
-      stop("Age variable must be numeric")
+  for (v in setdiff(names(vvar), "sex")) {
+    if (!is.numeric(x[[vvar[[v]]]])) {
+      stop(toupper(substring(v, 1, 1)), substring(v, 2), " variable must be numeric")
     }
   }
-  if (!is.null(.sex)) {
-    if (!is.factor(x[[.sex]]) & !is.character((x[[.sex]]))) {
-      stop("Sex variable must be character or factor")
-    }
-  }
-  if (!is.null(.births)) {
-    if (!is.numeric(x[[.births]])) {
-      stop("Births variable must be numeric")
-    }
-  }
-  if (!is.null(.deaths)) {
-    if (!is.numeric(x[[.deaths]])) {
-      stop("Deaths variable must be numeric")
-    }
-  }
-  if (!is.null(.population)) {
-    if (!is.numeric(x[[.population]])) {
-      stop("Population variable must be numeric")
-    }
+  if (!is.null(vvar$sex) && !is.factor(x[[vvar$sex]]) && !is.character(x[[vvar$sex]])) {
+    stop("Sex variable must be character or factor")
   }
   # Sort variables
   if (reorder) {
-    agevar <- age_var(x)
-    keys <- key_vars(x)
-    agevars <- colnames(x)
-    agevars <- agevars[grep("age", agevars, ignore.case = TRUE)]
-    keys_noage <- keys[!(keys %in% c(agevar, agevars))]
+    agevar <- vvar$age
+    keys_noage <- non_age_keys(x)
     x <- select(x, all_of(c(index_var(x), agevar)), everything()) |>
       arrange(across(all_of(c(index_var(x), keys_noage, agevar))))
   }
@@ -308,7 +283,6 @@ as_vital.tbl_ts <- function(
 #' @param key Variable(s) that uniquely determine time indices. NULL for empty key,
 #' and [c()] for multiple variables. It works with tidy selector
 #' (e.g. [tidyselect::starts_with()]).
-#' @param ... Other arguments passed to [tsibble::as_tsibble()]
 #' @rdname as_vital
 #' @examples
 #' # create a vital with only age as a key
@@ -346,9 +320,6 @@ as_vital.data.frame <- function(
     )
 }
 
-
-utils::globalVariables(c("Deaths", "Births"))
-
 # Functions need for printing vital objects
 
 #' @export
@@ -374,9 +345,11 @@ tbl_sum.vital <- function(x) {
         keys <- age_key
       }
       nages <- length(unique(x[[age_key]]))
-      nkeys_noage <- n_keys / nages
+      # Number of series, which may not all have the same ages
+      nkeys_noage <- NROW(vctrs::vec_unique(tsibble::key_data(x)[non_age_keys(x)]))
       n_keys <- paste(big_mark(nages), "x", big_mark(nkeys_noage))
     } else {
+      keys <- comma(keys)
       n_keys <- big_mark(n_keys)
     }
     key_sum <- c(Key = paste(keys, brackets(n_keys)))

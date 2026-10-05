@@ -54,11 +54,13 @@ smooth_spline_x <- function(data, var, age_spacing, age, popvar, k = -1) {
     age = seq(min(data[[age]]), max(data[[age]]), by = age_spacing)
   )
   colnames(new_data) <- age
-  out <- dplyr::bind_cols(
+  pred <- mgcv::predict.gam(fit, se.fit = TRUE, newdata = new_data)
+  out <- tibble(
     age = new_data[[age]],
-    as_tibble(mgcv::predict.gam(fit, se.fit = TRUE, newdata = new_data))
+    .smooth = as.vector(pred$fit),
+    .smooth_se = as.vector(pred$se.fit)
   )
-  colnames(out) <- c(age, ".smooth", ".smooth_se")
+  colnames(out)[1] <- age
   return(out)
 }
 
@@ -124,7 +126,7 @@ smooth_mortality_x <- function(
   )
   out <- tibble(
     age = age_grid,
-    .smooth = exp(as.vector(smooth.fit$fit)), #* (1 + 0.5 * smooth.fit$se.fit^2),
+    .smooth = exp(as.vector(smooth.fit$fit)),
     .smooth_se = .smooth * as.vector(smooth.fit$se.fit)
   )
   colnames(out)[1] <- age
@@ -187,7 +189,7 @@ smooth_loess_x <- function(data, var, age_spacing, age, popvar, span = 0.2) {
   } else {
     pop <- data[[popvar]]
   }
-  weights <- smooth_weights(data[[var]], pop, lambda = 0)
+  weights <- smooth_weights(data[[var]], pop, lambda = 1)
   fit <- stats::loess(
     y ~ x,
     span = span,
@@ -199,8 +201,8 @@ smooth_loess_x <- function(data, var, age_spacing, age, popvar, span = 0.2) {
   smooth_y <- predict(fit, se = TRUE, newdata = data.frame(x = age_grid))
   out <- tibble(
     age = age_grid,
-    .smooth = smooth_y$fit,
-    .smooth_se = smooth_y$se.fit
+    .smooth = as.vector(smooth_y$fit),
+    .smooth_se = as.vector(smooth_y$se.fit)
   )
   colnames(out)[1] <- age
   return(out[c(age, ".smooth", ".smooth_se")])
@@ -208,7 +210,7 @@ smooth_loess_x <- function(data, var, age_spacing, age, popvar, span = 0.2) {
 
 # Concave smoothing of fertility data
 
-fert.curve <- function(x, y, w, lambda = 1, newx = x, ...) {
+fert.curve <- function(x, y, w, lambda = 1, newx = x) {
   w <- w / sum(w)
   fred <- stats::predict(
     cobs::cobs(
@@ -243,7 +245,7 @@ fert.curve <- function(x, y, w, lambda = 1, newx = x, ...) {
 
 smooth.monotonic <- function(x, y, b, k = -1, w = NULL, newx = x) {
   weight <- !is.null(w)
-  if (k < 3 & k != -1) {
+  if (k < 3 && k != -1) {
     stop("Inappropriate value of k")
   }
 
@@ -258,7 +260,6 @@ smooth.monotonic <- function(x, y, b, k = -1, w = NULL, newx = x) {
     w <- w[!miss]
     w <- w / sum(w) * length(w)
     f.ug <- mgcv::gam(yy ~ s(xx, k = k), weights = w)
-    #        assign("w",w,pos=1)
   } else {
     f.ug <- mgcv::gam(yy ~ s(xx, k = k))
   }
@@ -291,15 +292,10 @@ smooth.monotonic <- function(x, y, b, k = -1, w = NULL, newx = x) {
   G$Ain <- A # constraint matrix
   G$bin <- rep(0, nc + 1) # constraint vector
   G$sp <- f.ug$sp # use smoothing parameters from un-constrained fit
-  k <- G$smooth[[1]]$df + 1
-  G$p <- rep(0, k)
-  G$p[k] <- 0.1 # get monotonic starting parameters, by
-  # setting coefficiants of polynomial part of term
-  G$p[k - 1] <- -mean(0.1 * xx) # must ensure that gam side conditions are
-  # met so that sum of smooth over x's is zero
-  #    G$p <- rep(0,k+1)
-  #    G$p[k+1] <- 0.1
-  #    G$p[k] <- -mean(0.1*xx)
+  # Feasible starting parameters: an increasing straight line, which the
+  # spline basis can represent exactly
+  G$p <- qr.coef(qr(G$X), mean(yy) + 0.1 * (xx - mean(xx)))
+  G$p[is.na(G$p)] <- 0
   G$y <- yy
   G$off <- G$off - 1 # indexing inconsistency between pcls and internal gam
   G$C <- matrix(0, 0, 0) # fixed constraint matrix (there are none)
@@ -342,7 +338,7 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
   }
   pop <- attrx$population
   # Drop Age as a key and nest results
-  keys_noage <- keys[!(keys %in% c(age, "AgeGroup", "Age_Group"))]
+  keys_noage <- non_age_keys(.data)
   # Turn .var into character
   resp <- names(eval_select(enquo(.var), data = .data))
   nested_data <- tidyr::nest(
@@ -357,7 +353,7 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
         var = resp,
         age_spacing = age_spacing,
         age = age,
-        pop = pop,
+        popvar = pop,
         ...
       )
     }
@@ -365,11 +361,14 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
   nested_data$sm <- smooth
   nested_data$data <- NULL
   out <- tsibble::as_tibble(nested_data) |>
-    tidyr::unnest(cols = sm) |>
-    left_join(as_tibble(.data), by = c(index, keys_noage, age))
+    tidyr::unnest(cols = sm)
+  # Keep integer ages when the smoothed ages are whole numbers
+  if (is.integer(.data[[age]]) && all(out[[age]] == round(out[[age]]))) {
+    out[[age]] <- as.integer(out[[age]])
+  }
+  out <- left_join(out, as_tibble(.data), by = c(index, keys_noage, age))
   cols <- c(colnames(.data), ".smooth", ".smooth_se")
   out[cols] |>
-    as_tsibble(index = index, key = all_of(keys)) |>
     as_vital(
       index = index,
       key = all_of(keys),
@@ -382,15 +381,11 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
     )
 }
 
+# Weights for smoothing rates, inversely proportional to their variances on
+# the Box-Cox scale with parameter lambda
 smooth_weights <- function(rate, pop, lambda) {
-  if (!is.null(pop)) {
-    pop <- pop / max(pop, na.rm = TRUE)
-    weight <- pop * abs(rate)^(1 - 2 * lambda)
-    weight[weight < 0 | is.na(weight) | abs(weight) > 1e50] <- 0
-  } else {
-    weight <- rep(1, length(rate))
-  }
+  pop <- pop / max(pop, na.rm = TRUE)
+  weight <- pop * abs(rate)^(1 - 2 * lambda)
+  weight[weight < 0 | is.na(weight) | abs(weight) > 1e50] <- 0
   return(weight / sum(weight, na.rm = TRUE))
 }
-
-utils::globalVariables(c("sm", "rate", ".smooth"))

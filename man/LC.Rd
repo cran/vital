@@ -19,20 +19,25 @@ See the examples.}
 
 \item{adjust}{method to use for adjustment of coefficients \eqn{k_t}.
 Possibilities are
-\code{"dt"} (Lee-Carter method, the default),
+\code{"dt"} (Lee-Carter method),
 \code{"dxt"} (BMS method),
 \code{"e0"} (Lee-Miller method based on life expectancy) and
-\code{"none"}.}
+\code{"none"}. If omitted, \code{"dt"} is used when the data contain deaths and
+population (see \code{\link[=vital_vars]{vital_vars()}}), and \code{"none"} otherwise, or when the data
+contain product-ratios from \code{\link[=make_pr]{make_pr()}}. The \code{"dt"} and
+\code{"dxt"} methods require deaths and population.}
 
 \item{jump_choice}{Method used for computation of jump-off point for forecasts.
 Possibilities: \code{"actual"} (use actual rates from final year) and
 \code{"fit"} (use fitted rates).
 The original Lee-Carter method used \code{"fit"} (the default), but Lee and Miller (2001)
-and most other authors prefer \code{"actual"}.}
+and most other authors prefer \code{"actual"}. With \code{"actual"}, fitted rates are
+used (with a warning) for ages whose rate is zero or missing in the final year.}
 
-\item{scale}{If TRUE, \code{bx} and \code{kt} are rescaled so that \code{kt} has drift parameter = 1.}
+\item{scale}{If TRUE, \code{bx} and \code{kt} are rescaled so that \code{kt} has drift parameter = -1 (i.e., \code{kt} decreases by 1 per year on average).}
 
-\item{...}{Not used.}
+\item{...}{Not used. An error is given if any arguments are supplied here,
+so that misspelled arguments are not silently ignored.}
 }
 \value{
 A model specification.

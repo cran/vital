@@ -183,7 +183,7 @@ hmd_to_vital <- function(object) {
   if (!all(age_included)) {
     data2 <- purrr::reduce(object[!age_included], dplyr::left_join) |>
       suppressMessages() |>
-      tsibble::as_tsibble(index = Year, key = sex) |>
+      tsibble::as_tsibble(index = Year, key = all_of(sex)) |>
       as_vital(
         .sex = sex,
         .deaths = deaths,
@@ -192,15 +192,23 @@ hmd_to_vital <- function(object) {
         reorder = TRUE
       )
   }
-  if (!is.null(data1) & !is.null(data2)) {
+  if (!is.null(data1) && !is.null(data2)) {
     # Join age-specific and age-non-specific data by Year and Sex
     warning("Duplicating non-age-specific data for each age group")
-    return(left_join(data1, data2, by = c("Year", sex)))
+    return(
+      left_join(data1, data2, by = c("Year", sex)) |>
+        as_vital(
+          .age = "Age",
+          .sex = sex,
+          .deaths = deaths,
+          .population = population,
+          .births = births,
+          reorder = TRUE
+        )
+    )
   } else if (!is.null(data1)) {
     return(data1)
   } else {
     return(data2)
   }
 }
-
-globalVariables(c("Female", "Total", "Total1", "Sex", "Mx"))

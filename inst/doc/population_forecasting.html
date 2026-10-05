@@ -372,30 +372,55 @@ code > span.er { color: #a61717; background-color: #e3d2d2; }
 <span id="cb1-5"><a href="#cb1-5" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">2025</span>)</span></code></pre></div>
 <p>The vital package can be used for stochastic population forecasting
 with coherent components. This is based on the papers by <span class="citation">Hyndman and Booth (2008)</span> and <span class="citation">Hyndman et al. (2013)</span>. Following <span class="citation">Hyndman and Booth (2008)</span>, we use the following
-demographic growth-balance equations: <span class="math display">\[
-P_t(x) = P_{t-1}(x) + B_t(x) - D_t(x) + G_t(x)
+demographic growth-balance equations for each sex: <span class="math display">\[
+\begin{aligned}
+P_{t+1}(x+1) &amp;= P_t(x) - D_t(x,x+1) + G_t(x,x+1), \qquad x =
+0,1,\dots,p-2,\\
+P_{t+1}(p+) &amp;= P_t(p-1) + P_t(p+) - D_t(p-1+,p+) + G_t(p-1+,p+),\\
+P_{t+1}(0) &amp;= B_t - D_t(B,0) + G_t(B,0),
+\end{aligned}
 \]</span> where</p>
 <ul>
-<li><span class="math inline">\(P_t(x)\)</span> is the population at
-time <span class="math inline">\(t\)</span> and age <span class="math inline">\(x\)</span>,</li>
-<li><span class="math inline">\(B_t(x)\)</span> is the number of births
-at time <span class="math inline">\(t\)</span> and age <span class="math inline">\(x\)</span>,</li>
-<li><span class="math inline">\(D_t(x)\)</span> is the number of deaths
-at time <span class="math inline">\(t\)</span> and age <span class="math inline">\(x\)</span>, and</li>
-<li><span class="math inline">\(G_t(x)\)</span> is the number of net
-migrants at time <span class="math inline">\(t\)</span> and age <span class="math inline">\(x\)</span>.</li>
+<li><span class="math inline">\(P_t(x)\)</span> is the population aged
+<span class="math inline">\(x\)</span> on 1 January of year <span class="math inline">\(t\)</span>, and <span class="math inline">\(p+\)</span> denotes the open-ended upper age
+group;</li>
+<li><span class="math inline">\(B_t\)</span> is the number of births in
+year <span class="math inline">\(t\)</span>;</li>
+<li><span class="math inline">\(D_t(x,x+1)\)</span> is the number of
+deaths in year <span class="math inline">\(t\)</span> of persons aged
+<span class="math inline">\(x\)</span> at the beginning of year <span class="math inline">\(t\)</span>, <span class="math inline">\(D_t(p-1+,p+)\)</span> is the number of deaths in
+year <span class="math inline">\(t\)</span> of persons aged <span class="math inline">\(p-1\)</span> and older at the beginning of year
+<span class="math inline">\(t\)</span>, and <span class="math inline">\(D_t(B,0)\)</span> is the number of deaths in year
+<span class="math inline">\(t\)</span> of births during year <span class="math inline">\(t\)</span>;</li>
+<li><span class="math inline">\(G_t(x,x+1)\)</span>, <span class="math inline">\(G_t(p-1+,p+)\)</span> and <span class="math inline">\(G_t(B,0)\)</span> are the corresponding numbers of
+net migrants.</li>
 </ul>
-<p>There are slightly different equations for handling the upper age
-group, and for baby migrants. See <span class="citation">Hyndman and
-Booth (2008)</span> for details.</p>
+<p>These are cohort rhomboids in the Lexis diagram. The cohort deaths
+are estimated from the survivorship ratios of the life table: <span class="math display">\[
+\begin{aligned}
+D_t(x,x+1) &amp;= P_t(x)[1 - L(x+1)/L(x)], \qquad x = 0,1,\dots,p-2,\\
+D_t(p-1+,p+) &amp;= [P_t(p-1) + P_t(p+)][1 - T(p)/T(p-1)],\\
+D_t(B,0) &amp;= B_t[1 - L(0)/l(0)],
+\end{aligned}
+\]</span> where <span class="math inline">\(L(x)\)</span> denotes
+person-years lived at age <span class="math inline">\(x\)</span>, <span class="math inline">\(T(x)\)</span> denotes person-years lived at age
+<span class="math inline">\(x\)</span> and older, and <span class="math inline">\(l(0)\)</span> is the radix of the life table. Net
+migration is then estimated as the residual from the growth-balance
+equations. The <code>net_migration()</code> function returns these
+estimates indexed by the age of each cohort at the end of the year, so
+that <span class="math inline">\(G_t(x,x+1)\)</span> is at age <span class="math inline">\(x+1\)</span>, <span class="math inline">\(G_t(p-1+,p+)\)</span> is at age <span class="math inline">\(p\)</span>, and <span class="math inline">\(G_t(B,0)\)</span> is at age 0.</p>
+<p>In the simulation of future populations, half of each cohort’s net
+migrants are added at the beginning of the year and half at the end. See
+<span class="citation">Hyndman and Booth (2008)</span> for details.</p>
 <p>To simulate future births, deaths and net migrants, we develop three
 functional data models for fertility, mortality and migration. The
 models for mortality and migration use coherent components, so that the
 rates for males and females do not diverge over time.</p>
-<p>The following example uses Norwegian data up to 2022, and produces
-simulated populations for the ten future years. Different models are
-used for each component to demonstrate the flexibility of the package,
-but other models can be used as well.</p>
+<p>The following example uses Norwegian mortality data up to 2023 and
+fertility data up to 2022, and produces simulated populations for the
+ten future years. Different models are used for each component to
+demonstrate the flexibility of the package, but other models can be used
+as well.</p>
 <div id="mortality-model" class="section level2">
 <h2>Mortality model</h2>
 <p>We use a coherent functional data model <span class="citation">(Hyndman et al. 2013)</span> for the log mortality
@@ -414,7 +439,7 @@ are plotted here.</p>
 <div id="fertility-model" class="section level2">
 <h2>Fertility model</h2>
 <p>For fertility, we use a functional mean model with a square root
-transformation, applied to the last 13 years of data. The plotted model
+transformation, applied to the last 12 years of data. The plotted model
 shows the fitted values on the square root scale.</p>
 <div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>fit_fertility <span class="ot">&lt;-</span> norway_fertility <span class="sc">|&gt;</span></span>
 <span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>  <span class="fu">filter</span>(Year <span class="sc">&gt;</span> <span class="dv">2010</span>) <span class="sc">|&gt;</span></span>
@@ -427,7 +452,7 @@ shows the fitted values on the square root scale.</p>
 <p>For net migration, we use a coherent functional data model. Because
 net migration values can be positive or negative, we can’t take products
 and ratios. Instead, we need to compute the means and corresponding
-differences using the <code>mean_sd()</code> function.</p>
+differences using the <code>make_sd()</code> function.</p>
 <div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a>netmig <span class="ot">&lt;-</span> <span class="fu">net_migration</span>(</span>
 <span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>  norway_mortality <span class="sc">|&gt;</span> <span class="fu">filter</span>(Sex <span class="sc">!=</span> <span class="st">&quot;Total&quot;</span>),</span>
 <span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a>  norway_births</span>
@@ -441,7 +466,7 @@ differences using the <code>mean_sd()</code> function.</p>
 <h2>Population simulation</h2>
 <p>The <code>generate_population()</code> function takes a starting
 population, and the three component models, and simulates future
-age-sex-specific population values. Here we produce ten replicates of
+age-sex-specific population values. Here we produce 500 replicates of
 the future population.</p>
 <div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a>pop <span class="ot">&lt;-</span> norway_mortality <span class="sc">|&gt;</span></span>
 <span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>  <span class="fu">filter</span>(Sex <span class="sc">!=</span> <span class="st">&quot;Total&quot;</span>, Year <span class="sc">==</span> <span class="fu">max</span>(Year))</span>
@@ -453,8 +478,8 @@ the future population.</p>
 <span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a>  <span class="at">h =</span> <span class="dv">10</span>,</span>
 <span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a>  <span class="at">n_reps =</span> <span class="dv">500</span></span>
 <span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a>)</span></code></pre></div>
-<p>The first replicate is plotted below, along with the last few years
-of historical data.</p>
+<p>One replicate is plotted below, along with the last few years of
+historical data.</p>
 <div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a>future <span class="sc">|&gt;</span></span>
 <span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>  <span class="fu">filter</span>(.rep <span class="sc">==</span> <span class="st">&quot;100&quot;</span>) <span class="sc">|&gt;</span></span>
 <span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x =</span> Age, <span class="at">y =</span> Population, <span class="at">group =</span> Year, <span class="at">color =</span> Year)) <span class="sc">+</span></span>

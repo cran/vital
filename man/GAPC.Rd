@@ -98,7 +98,7 @@ which apply constraints \eqn{\sum_{t=1}^T \kappa_t=0}, \eqn{\kappa_T = 0} and
 A model specification.
 }
 \description{
-A Generalized Age-Period-Cohort (GAPC) stochastic mortality mode is defined
+A Generalized Age-Period-Cohort (GAPC) stochastic mortality model is defined
 in Villegas et al. (2018). The StMoMo package is used to fit the model. Separate
 functions are available to fit various special cases of the GAPC model.
 }
@@ -129,9 +129,14 @@ Plat (2009) combined the CBD model with some features of the Lee-Carter model
 to produce a model that is suitable for full age ranges and captures the cohort effect.
 
 Each of these functions returns a GAPC model applied to the formula's response
-variable as a function of age.
+variable as a function of age. Use \code{autoplot()} on the fitted models to plot
+their age, period and cohort components.
 The model will optionally call \code{\link[StMoMo]{genWeightMat}} with arguments \code{clip} and \code{zeroCohorts}.
 All other arguments are passed to \code{\link[StMoMo]{StMoMo}}.
+
+\code{\link[=forecast]{forecast()}} gives point forecasts only for these models. Use
+\code{forecast(..., simulate = TRUE)} to obtain forecast distributions and
+prediction intervals.
 }
 \examples{
 # Fit the same CBD model using GAPC() and CBD()
@@ -149,6 +154,9 @@ glance(gapc)
 gapc |>
   dplyr::select(cbd2) |>
   report()
+gapc |>
+  dplyr::select(cbd2) |>
+  autoplot()
 }
 \references{
 Cairns, AJG, Blake, D, and Dowd, K (2006). A two-factor model for
@@ -178,7 +186,7 @@ the Lee-Carter model for mortality reduction factors.
 Renshaw, AE, and Haberman, S (2011). A comparative study of
 parametric mortality projection models.
 \emph{Insurance: Mathematics and Economics}, \strong{48}(1), 35–55.
-<doi:10.1016/j. insmatheco.2010.09.003>
+\url{doi:10.1016/j.insmatheco.2010.09.003}
 
 Villegas, AM, Millossovich, P, and Kaishev, VK (2018).
 StMoMo: An R package for stochastic mortality modelling.

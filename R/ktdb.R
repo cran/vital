@@ -11,23 +11,24 @@
 #'
 #' @author Sixian Tang
 #' @examples
-#' \dontrun{
+#' \donttest{
 #' australia <- read_ktdb(country = "Australia")
 #' }
 #'
 #' @export
 read_ktdb <- function(country, triangle = 1) {
-  # Get country code
+  # Find the country, by K-T number or name
   if (is.numeric(country)) {
-    country <- round(country)
-    if (country < 1 | country > 36) stop("Unknown country code")
-  } else if (country %in% countries$Country) {
-    country <- countries$ktdb_number[countries$Country == country]
+    row <- which(as.numeric(countries$ktdb_number) == round(country))
+    if (length(row) == 0L) stop("Unknown country code")
   } else {
-    stop("Unknown country")
+    row <- which(countries$Country == country)
+    if (length(row) == 0L) stop("Unknown country")
   }
-
-  links <- countries[countries$ktdb_number == country, ]
+  links <- countries[row[1], ]
+  if (is.na(links$ktdb_male)) {
+    stop("No K-T data available for ", links$Country)
+  }
   # read ktdb data
   read_ktdb_files(
     male = paste0(
@@ -37,7 +38,8 @@ read_ktdb <- function(country, triangle = 1) {
     female = paste0(
       "https://www.demogr.mpg.de/databases/ktdb/",
       links$ktdb_female[1]
-    )
+    ),
+    triangle = triangle
   )
 }
 
@@ -66,6 +68,9 @@ read_ktdb <- function(country, triangle = 1) {
 #'
 #' @export
 read_ktdb_files <- function(male = NULL, female = NULL, triangle = 1) {
+  if (is.null(male) && is.null(female)) {
+    stop("At least one of `male` and `female` must be given")
+  }
   # Read files
   if (!is.null(male)) {
     data_male <- utils::read.csv(
@@ -86,7 +91,7 @@ read_ktdb_files <- function(male = NULL, female = NULL, triangle = 1) {
       dplyr::mutate(Sex = "Female")
   }
   # Combine data
-  if (!is.null(male) & !is.null(female)) {
+  if (!is.null(male) && !is.null(female)) {
     data <- dplyr::bind_rows(data_male, data_female)
   } else if (!is.null(female)) {
     data <- data_female
@@ -116,5 +121,3 @@ ktdb_to_vital <- function(ktdb_data) {
   )
   return(vital_data)
 }
-
-globalVariables(c("Triangle"))

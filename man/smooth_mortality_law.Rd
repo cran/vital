@@ -11,8 +11,8 @@ smooth_mortality_law(.data, .var, law = "gompertz", ...)
 
 \item{.var}{name of variable to smooth. This should contain mortality rates.}
 
-\item{law}{name of mortality law. For available mortality laws, users can check the \code{\link[MortalityLaws]{availableLaws}}. Argument ignored if a custom law supplied.
-function to learn about the available options.}
+\item{law}{name of mortality law. See \code{\link[MortalityLaws]{availableLaws}}
+for the available options. Argument ignored if a custom law supplied.}
 
 \item{...}{Additional arguments are passed to \code{\link[MortalityLaws]{MortalityLaw}}.}
 }
@@ -25,6 +25,12 @@ the MortalityLaw package.
 The vital object is returned along with some additional columns containing
 information about the smoothed variable: \code{.smooth} containing the
 smoothed values, and \code{.smooth_se} containing the corresponding standard errors.
+If \code{.data} has deaths and population variables (see \code{\link[=vital_vars]{vital_vars()}}), the law
+is fitted to these; otherwise it is fitted to \code{.var}.
+The standard errors are approximate: they are the smoothed values multiplied
+by the residual standard deviation of the log rates and by \eqn{\sqrt{p/n}},
+where \eqn{p} is the number of parameters of the law and \eqn{n} is the
+number of ages with positive rates.
 }
 \examples{
 norway_mortality |> smooth_mortality_law(Mortality)

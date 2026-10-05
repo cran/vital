@@ -17,7 +17,7 @@ FDM(
 \arguments{
 \item{formula}{Model specification.}
 
-\item{order}{Number of principal components to fit.}
+\item{order}{Number of principal components to fit. Must be at least 1.}
 
 \item{ts_model_fn}{Univariate time series modelling function for the coefficients. Any
 model that works with the fable package is ok. Default is \code{\link[fable:ARIMA]{fable::ARIMA()}}.}
@@ -31,7 +31,8 @@ Default is FALSE.}
 \code{ts_model_fn} will be used for the \code{geometric_mean} or \code{mean} variables, with the
 other variables being modelled using \code{coherent_ts_model_fn}. Default is \code{\link[fable:ARFIMA]{fable::ARFIMA()}}.}
 
-\item{...}{Not used.}
+\item{...}{Not used. An error is given if any arguments are supplied here,
+so that misspelled arguments are not silently ignored.}
 }
 \value{
 A model specification.
@@ -52,7 +53,7 @@ autoplot(hu)
 \references{
 Hyndman, R. J., and Ullah, S. (2007) Robust forecasting of
 mortality and fertility rates: a functional data approach.
-\emph{Computational Statistics & Data Analysis}, 5, 4942-4956.
+\emph{Computational Statistics & Data Analysis}, 51, 4942-4956.
 \url{https://robjhyndman.com/publications/funcfor/}
 
 Hyndman, R. J., Booth, H., & Yasmeen, F. (2013). Coherent mortality

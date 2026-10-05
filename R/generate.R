@@ -17,7 +17,7 @@
 #' @rdname generate
 #' @examples
 #' norway_mortality |>
-#'   model(lc = LC(Mortality)) |>
+#'   model(lc = LC(log(Mortality))) |>
 #'   generate(times = 3, bootstrap = TRUE)
 #'
 #' @export
@@ -30,17 +30,14 @@ generate.mdl_vtl_df <- function(
   ...
 ) {
   mdls <- mable_vars(x)
+  vvar <- mable_vital_vars(x)
   if (!is.null(new_data)) {
     x <- bind_new_data(x, new_data)
   }
   kv <- c(key_vars(x), ".model")
-  x <- tidyr::pivot_longer(
-    as_tibble(x),
-    all_of(mdls),
-    names_to = ".model",
-    values_to = ".sim"
-  )
-
+  x <- as_tibble(x) |>
+    mutate(dplyr::across(all_of(mdls), as.list)) |>
+    pivot_longer(all_of(mdls), names_to = ".model", values_to = ".sim")
   # Evaluate simulations
   x[[".sim"]] <- map2(
     x[[".sim"]],
@@ -57,7 +54,7 @@ generate.mdl_vtl_df <- function(
 
   unnest_tsbl(x, ".sim", parent_key = kv) |>
     as_tsibble(index = index, key = all_of(c(agevar, kv, ".rep"))) |>
-    as_vital(.age = agevar, reorder = TRUE)
+    restore_vital(vvar, reorder = TRUE)
 }
 
 #' @export
@@ -89,6 +86,8 @@ generate.mdl_vtl_ts <- function(
     ) |>
       as_vital(.age = agevar)
   }
+  filled <- fill_forecast_times(new_data, x$data)
+  new_data <- filled$data
   # Compute specials with new_data
   x$model$stage <- "generate"
   x$model$add_data(new_data)
@@ -128,7 +127,5 @@ Does your model require extra variables to produce simulations?",
   })
 
   new_data[[".sim"]] <- bt[[1]](.sim)
-  new_data
+  new_data[filled$rows, ]
 }
-
-globalVariables(".sim")

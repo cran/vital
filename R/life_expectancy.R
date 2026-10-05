@@ -26,11 +26,19 @@
 #' @export
 
 life_expectancy <- function(.data, from_age = 0, mortality) {
-  life_table(.data = .data, mortality = mortality) |>
+  lt_out <- life_table(.data = .data, mortality = {{ mortality }})
+  age <- age_var(lt_out)
+  missing_ages <- setdiff(from_age, lt_out[[age]])
+  if (length(missing_ages) > 0L) {
+    warning(
+      "Ages not in the data are ignored: ",
+      paste(missing_ages, collapse = ", "),
+      call. = FALSE
+    )
+  }
+  lt_out |>
     # Keep only relevant ages
-    dplyr::filter(Age %in% from_age) |>
+    dplyr::filter(.data[[age]] %in% from_age) |>
     # Keep only ex column plus index and keys
-    dplyr::select(-mx, -qx, -lx, -dx, -Lx, -Tx)
+    dplyr::select(all_of(c(tsibble::index_var(lt_out), tsibble::key_vars(lt_out), "ex")))
 }
-
-utils::globalVariables(c("mx", "qx", "lx", "dx", "Lx", "Tx", "Age"))

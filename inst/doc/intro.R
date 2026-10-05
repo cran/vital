@@ -117,3 +117,22 @@ nor
 #   undo_pr(.smooth)
 # fc_coherent
 
+## ----benchmarks---------------------------------------------------------------
+# benchmarks <- nor |>
+#   filter(Year > 1990) |>
+#   model(mean = FMEAN(log(Mortality)), naive = FNAIVE(log(Mortality)))
+# benchmarks |>
+#   forecast(h = 10)
+
+## ----cbd, fig.cap="", fig.alt="Components of the Cairns-Blake-Dowd model for mortality in Norway."----
+# cbd <- nor |>
+#   filter(Age >= 55, Age < 90, Year > 1970) |>
+#   model(cbd = CBD(Mortality))
+# autoplot(cbd)
+
+## ----cbdforecast--------------------------------------------------------------
+# cbd |>
+#   forecast(h = 10, simulate = TRUE, times = 500) |>
+#   filter(Sex == "Female", Age == 80) |>
+#   mutate(pi = distributional::hilo(Mortality, 95))
+

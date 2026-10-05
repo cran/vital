@@ -1,3 +1,5 @@
+library(dplyr)
+
 # Check Lee-Carter models
 
 test_that("Lee Carter", {
@@ -10,9 +12,8 @@ test_that("Lee Carter", {
     suppressWarnings()
   fc <- forecast(lc)
 
-  expect_no_error(autoplot(fc))
+  expect_no_error(ggplot2::ggplot_build(autoplot(fc)))
   expect_identical(dim(lc), c(2L, 3L))
-  expect_identical(NROW(tidy(lc)), 0L)
   expect_identical(dim(glance(lc)), c(4L, 5L))
   expect_no_error(residuals(lc, type = "innov"))
   expect_no_error(residuals(lc, type = "response"))
@@ -28,7 +29,7 @@ test_that("Lee Carter", {
       .model == "actual"
     ) |>
       dplyr::pull(.mean),
-    0.00175119,
+    0.00172968,
     tolerance = 1e-5
   )
   expect_identical(
@@ -43,7 +44,7 @@ test_that("Lee Carter", {
     colnames(time_components(lc |> select(fit))),
     c("Sex", "Year", "kt")
   )
-  expect_error(age_components(lc))
+  expect_error(age_components(lc), "only supported for individual models")
 
   # Compare against demography
   if (requireNamespace("demography", quietly = TRUE)) {
@@ -126,10 +127,272 @@ test_that("Lee Carter", {
     expect_lt(sum(abs(lc1$kt - time_components(lc2)$kt)), 1e-10)
   }
 
+  # Zero rates should be treated as missing, not as log rates of 0
+  zeros <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1980, Age == 2)
+  expect_true(any(zeros$Mortality == 0))
+  lc_zero <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1980) |>
+    model(lc = LC(log(Mortality)))
+  expect_equal(
+    age_components(lc_zero) |> dplyr::filter(Age == 2) |> dplyr::pull(ax),
+    mean(log(zeros$Mortality[zeros$Mortality > 0]))
+  )
+
+  # Simulations should be on the scale of the response
+  sim <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1980, Age < 90) |>
+    model(lc = LC(log(Mortality))) |>
+    generate(h = 2, times = 3)
+  expect_lt(median(sim$.sim), 0.1)
+
   # Test LC on fertility
   expect_no_error(
     norway_fertility |>
       model(LC(log(Fertility))) |>
       autoplot()
   )
+})
+
+test_that("LC and GAPC models require a complete age by time grid", {
+  gappy <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 2010, Age < 90) |>
+    dplyr::filter(!(Age == 50 & Year == 2015))
+  expect_warning(
+    model(gappy, lc = LC(log(Mortality))),
+    "every combination of Age and Year"
+  )
+  expect_warning(
+    model(gappy, apc = APC(Mortality)),
+    "every combination of Age and Year"
+  )
+  filled <- model(
+    tsibble::fill_gaps(gappy),
+    lc = LC(log(Mortality)),
+    apc = APC(Mortality)
+  )
+  expect_s3_class(filled$lc[[1]]$fit, "LC")
+  expect_s3_class(filled$apc[[1]]$fit, "GAPC")
+})
+
+test_that("LC simulations use the actual jump-off when requested", {
+  nor <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1990)
+  fit <- nor |>
+    model(
+      actual = LC(log(Mortality), jump_choice = "actual"),
+      fit = LC(log(Mortality), jump_choice = "fit")
+    ) |>
+    expect_warning("Rates are zero or missing in the final year")
+  set.seed(1)
+  sim_actual <- generate(dplyr::select(fit, actual), h = 2, times = 2)
+  set.seed(1)
+  sim_fit <- generate(dplyr::select(fit, fit), h = 2, times = 2)
+  innov <- fit$actual[[1]]$fit$fitted |>
+    dplyr::filter(Year == max(Year))
+  jump <- innov$.innov[match(sim_actual$Age, innov$Age)]
+  # Ages with zero final rates use the fitted jump-off
+  jump[is.na(jump)] <- 0
+  expect_equal(log(sim_actual$.sim) - log(sim_fit$.sim), jump)
+})
+
+test_that("LC and FDM plots work with several non-age keys", {
+  two_keys <- norway_mortality |>
+    dplyr::filter(Year > 2000, Sex != "Total") |>
+    dplyr::mutate(Region = "Norway") |>
+    as_vital(index = Year, key = c(Age, Sex, Region))
+  fit <- two_keys |>
+    model(lc = LC(log(Mortality)), fdm = FDM(log(Mortality), order = 2))
+  draw <- function(p) {
+    grDevices::pdf(NULL)
+    on.exit(grDevices::dev.off())
+    print(p)
+  }
+  expect_no_error(draw(autoplot(dplyr::select(fit, lc))))
+  expect_no_error(draw(autoplot(dplyr::select(fit, fdm))))
+  expect_no_error(draw(autoplot(dplyr::filter(fit, Sex == "Female") |> dplyr::select(lc))))
+})
+
+test_that("LC only adjusts to deaths when deaths and population are available", {
+  fert <- norway_fertility |> dplyr::filter(Year > 2000)
+  fit <- fert |> model(lc = LC(log(Fertility)))
+  expect_identical(fit$lc[[1]]$fit$model$adjust, "none")
+  expect_true(all(is.na(unlist(glance(fit)[c("base_deviance", "total_deviance")]))))
+  expect_error(
+    fert |> model(lc = LC(log(Fertility), adjust = "dt"), .safely = FALSE),
+    "requires deaths and population"
+  )
+  mort <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 2000)
+  expect_identical(
+    model(mort, lc = LC(log(Mortality)))$lc[[1]]$fit$model$adjust,
+    "dt"
+  )
+})
+
+test_that("LC does not adjust product-ratios to deaths by default", {
+  pr <- norway_mortality |>
+    dplyr::filter(Year > 2000, Age < 90, Sex != "Total") |>
+    make_pr(Mortality)
+  expect_no_warning(fit <- pr |> model(lc = LC(log(Mortality))))
+  expect_identical(
+    vapply(fit$lc, function(m) m$fit$model$adjust, character(1)),
+    rep("none", 3)
+  )
+  # An explicit choice is respected
+  explicit <- pr |>
+    model(lc = LC(log(Mortality), adjust = "dt")) |>
+    suppressWarnings()
+  expect_identical(explicit$lc[[1]]$fit$model$adjust, "dt")
+})
+
+test_that("LC deviances omit ages with no population", {
+  nf <- norway_mortality |> filter(Sex == "Female", Year > 1990)
+  expect_identical(sum(nf$Population == 0) > 0, TRUE)
+  gl <- glance(model(nf, LC(log(Mortality))))
+  expect_true(is.finite(gl$base_deviance))
+  expect_true(is.finite(gl$total_deviance))
+  # Unchanged when all populations are positive
+  gl2 <- glance(model(nf |> filter(Age < 100), LC(log(Mortality))))
+  expect_equal(unname(gl2$base_deviance), 1.357878, tolerance = 1e-6)
+})
+
+test_that("LC with actual jump-off uses fitted rates for zero final rates", {
+  nz <- norway_mortality |> filter(Sex == "Female", Year > 1990, Age < 100)
+  nz$Mortality[nz$Year == max(nz$Year) & nz$Age == 5] <- 0
+  expect_warning(
+    fit <- model(nz, actual = LC(log(Mortality), jump_choice = "actual")),
+    "final year for ages 5, 10, 13\\."
+  )
+  fit_fit <- model(nz, fit = LC(log(Mortality)))
+  fc <- forecast(fit, h = 2)
+  fc_fit <- forecast(fit_fit, h = 2)
+  expect_false(anyNA(fc$.mean))
+  expect_equal(fc$.mean[fc$Age == 5], fc_fit$.mean[fc_fit$Age == 5])
+  expect_false(isTRUE(all.equal(fc$.mean[fc$Age == 6], fc_fit$.mean[fc_fit$Age == 6])))
+  sim <- generate(fit, h = 2, times = 2)
+  expect_false(anyNA(sim$.sim))
+})
+
+test_that("LC dxt adjustment only drops cells with zero population", {
+  small <- norway_mortality |>
+    filter(Sex == "Female", Year > 2010, Age < 80) |>
+    mutate(Population = Population / 1000, Deaths = Deaths / 1000)
+  fit <- model(small, LC(log(Mortality), adjust = "dxt"))
+  ax <- age_components(fit)$ax
+  bx <- age_components(fit)$bx
+  yr <- small |> filter(Year == 2011)
+  kt <- stats::glm(
+    yr$Deaths ~ offset(log(yr$Population) + ax) - 1 + bx,
+    family = stats::poisson
+  ) |>
+    suppressWarnings() |>
+    stats::coef()
+  expect_equal(time_components(fit)$kt[1], unname(kt), tolerance = 1e-6)
+})
+
+test_that("LC fills ax at end ages with no observed rates", {
+  x <- norway_mortality |>
+    filter(Sex == "Female", Year > 2000, Age < 90)
+  x$Mortality[x$Age == 89] <- NA
+  fit <- model(x, LC(log(Mortality)))
+  ax <- age_components(fit)$ax
+  expect_false(anyNA(ax))
+  expect_equal(ax[90], ax[89])
+})
+
+test_that("tidy() returns LC coefficients in long form", {
+  fit <- norway_mortality |>
+    filter(Sex == "Female", Year > 2000, Age < 90) |>
+    model(LC(log(Mortality)))
+  td <- tidy(fit)
+  expect_identical(sort(unique(td$term)), c("ax", "bx", "kt"))
+  expect_equal(td$estimate[td$term == "kt"], time_components(fit)$kt)
+  expect_equal(td$estimate[td$term == "ax"], age_components(fit)$ax)
+})
+
+test_that("forecasts for new_data with later times only match those for h", {
+  x <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1990, Age < 90)
+  fit <- x |>
+    model(lc = LC(log(Mortality)), fn = FNAIVE(Mortality))
+  h5 <- forecast(fit, h = 5) |>
+    dplyr::filter(Year == max(Year)) |>
+    dplyr::arrange(.model, Age)
+  nd <- h5 |>
+    tibble::as_tibble() |>
+    dplyr::distinct(Year, Age, Sex) |>
+    as_vital(index = Year, key = c(Age, Sex), .age = "Age", .sex = "Sex")
+  gap <- forecast(fit, new_data = nd) |>
+    dplyr::arrange(.model, Age)
+  expect_equal(gap$.mean, h5$.mean)
+  expect_equal(
+    distributional::variance(gap$Mortality),
+    distributional::variance(h5$Mortality)
+  )
+  set.seed(1)
+  sims <- generate(fit, new_data = nd, times = 2)
+  expect_identical(NROW(sims), 2L * 2L * NROW(nd))
+  expect_false(anyNA(sims$.sim))
+  expect_error(
+    forecast(fit, new_data = x |> dplyr::filter(Year == max(Year))),
+    "after the end of the training data"
+  )
+})
+
+test_that("augment, fitted and residuals work with NULL models", {
+  x <- norway_mortality |>
+    dplyr::filter(Year > 2010, Sex != "Total") |>
+    dplyr::mutate(
+      Mortality = dplyr::if_else(Sex == "Male", NA_real_, Mortality)
+    )
+  fit <- x |>
+    model(lc = LC(log(Mortality))) |>
+    suppressWarnings()
+  aug <- augment(fit)
+  expect_identical(NROW(aug), NROW(x))
+  expect_true(all(is.na(aug$.fitted[aug$Sex == "Male"])))
+  expect_false(anyNA(aug$.fitted[aug$Sex == "Female"]))
+  expect_identical(NROW(fitted(fit)), NROW(x))
+  expect_identical(NROW(residuals(fit)), NROW(x))
+})
+
+test_that("LC deviances are missing with two years and scale gives drift -1", {
+  g <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 2021) |>
+    model(LC(log(Mortality))) |>
+    glance()
+  expect_true(is.na(g$base_deviance))
+  expect_true(is.na(g$total_deviance))
+  kt <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1990) |>
+    model(LC(log(Mortality), scale = TRUE)) |>
+    time_components()
+  expect_equal(mean(diff(kt$kt)), -1)
+})
+
+test_that("LC estimates do not depend on the order of the rows", {
+  x <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 1990, Age < 90)
+  kt <- function(fit) fit[[2]][[1]]$fit$model$by_t$kt
+  sorted <- kt(model(x, LC(log(Mortality))))
+  set.seed(3)
+  shuffled <- x[sample(NROW(x)), ]
+  expect_equal(kt(model(shuffled, LC(log(Mortality)))), sorted)
+  expect_equal(
+    estimate(x, LC(log(Mortality)), sex = "Female")$fit$model$by_t$kt,
+    sorted
+  )
+})
+
+test_that("report() describes an LC model", {
+  fit <- norway_mortality |>
+    dplyr::filter(Sex == "Female", Year > 2000, Age >= 30, Age < 90) |>
+    model(lc = LC(log(Mortality), jump_choice = "actual"))
+  out <- capture.output(report(fit))
+  expect_match(out, "Adjust method: dt", all = FALSE)
+  expect_match(out, "Jump choice: actual", all = FALSE)
+  expect_match(out, "Time series model: RW w/ drift", all = FALSE)
+  varprop <- round(fit$lc[[1]]$fit$model$varprop * 100, 2)
+  expect_match(out, paste0("Variance explained: ", varprop, "%"), all = FALSE, fixed = TRUE)
 })

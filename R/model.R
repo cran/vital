@@ -55,12 +55,12 @@ Check that specified model(s) are model definitions.",
     ))
   }
 
-  # Keys including age
-  keys <- tsibble::key_vars(.data)
   agevar <- age_var(.data)
+  if (is.null(agevar)) {
+    abort("No age variable found. Use `as_vital(.age = )` to identify it.")
+  }
   sexvar <- sex_var(.data)
-  # Drop Age as a key
-  kv <- keys[!(keys %in% c(agevar, "Age", "AgeGroup"))]
+  kv <- non_age_keys(.data)
   # Make sure Sex is first key (so it can be identified inside estimate_progress)
   if (!is.null(sexvar)) {
     if (!(sexvar %in% kv)) {
@@ -68,15 +68,17 @@ Check that specified model(s) are model definitions.",
     }
     kv <- c(sexvar, kv[kv != sexvar])
   }
-  n_ages <- length(unique(.data[[agevar]]))
-  num_key <- n_keys(.data) / n_ages
-  num_mdl <- length(models)
-  num_est <- num_mdl * num_key
+  .data <- nest_keys(.data, "lst_data")
   progress <- requireNamespace("progressr", quietly = TRUE)
   if (progress) {
-    p <- progressr::progressor(num_est)
+    p <- progressr::progressor(length(models) * NROW(.data))
   }
-  .data <- nest_keys(.data, "lst_data")
+  # Product-ratio data (e.g. from make_pr()) contain a geometric_mean series
+  product_ratio <- any(vapply(
+    .data[kv],
+    function(x) "geometric_mean" %in% x,
+    logical(1L)
+  ))
 
   if (.safely) {
     estimate <- function(dt, mdl, sex) {
@@ -88,6 +90,8 @@ Check that specified model(s) are model definitions.",
       }
       out
     }
+  } else {
+    estimate <- estimate.vital
   }
 
   estimate_progress <- function(dt, keys, mdl) {
@@ -96,9 +100,21 @@ Check that specified model(s) are model definitions.",
     } else {
       sex <- NULL
     }
-    if (!is.null(mdl$extra$coherent)) {
-      mdl$extra$coherent <- !(mdl$extra$coherent &
-        ("geometric_mean" %in% keys | "mean" %in% keys))
+    if (isTRUE(mdl$extra$coherent)) {
+      # Model definitions are R6 objects, so copy before changing for this series
+      mdl <- mdl$clone()
+      mdl$extra$coherent <- mdl$extra$coherent &&
+        !any(c("geometric_mean", "mean") %in% keys)
+    }
+    if (
+      product_ratio &&
+        "adjust" %in% names(mdl$extra) &&
+        is.null(mdl$extra$adjust)
+    ) {
+      # LC() was called without adjust, but adjusting ratios to deaths is
+      # not meaningful, so do not adjust
+      mdl <- mdl$clone()
+      mdl$extra$adjust <- "none"
     }
     out <- estimate(dt, mdl, sex)
     if (progress) {
@@ -107,29 +123,32 @@ Check that specified model(s) are model definitions.",
     out
   }
 
-  if (is_attached("package:future")) {
-    require_package("future.apply")
-    stop("Not implemented")
+  # Each element of key_list contains the key values for one series
+  key_list <- function(keyvars) {
+    keyvars |>
+      t() |>
+      as.data.frame() |>
+      as.list() |>
+      unname()
+  }
+  if (rlang::is_attached("package:future")) {
+    rlang::check_installed("future.apply")
     eval_models <- function(models, lst_data, keyvars) {
       out <- future.apply::future_mapply(
         rep(lst_data, length(models)),
-        rep(sex, length(models)),
+        rep(key_list(keyvars), length(models)),
         rep(models, each = length(lst_data)),
         FUN = estimate_progress,
         SIMPLIFY = FALSE,
-        future.globals = FALSE
+        future.globals = FALSE,
+        future.seed = TRUE
       )
-      unname(split(out, rep(seq_len(num_mdl), each = num_key)))
+      unname(split(out, rep(seq_along(models), each = length(lst_data))))
     }
   } else {
     eval_models <- function(models, lst_data, keyvars) {
-      vars <- colnames(keyvars)
-      keyvars <- keyvars |>
-        t() |>
-        as.data.frame() |>
-        as_tibble()
       purrr::map(models, function(model) {
-        purrr::map2(lst_data, keyvars, estimate_progress, model)
+        purrr::map2(lst_data, key_list(keyvars), estimate_progress, model)
       })
     }
   }
@@ -142,7 +161,7 @@ Check that specified model(s) are model definitions.",
       if ((tot_err <- sum(err)) > 0) {
         err_msg <- table(purrr::map_chr(
           x[err],
-          function(x) x[["error"]][["message"]]
+          function(x) conditionMessage(x[["error"]])
         ))
         rlang::warn(
           sprintf(
@@ -170,22 +189,10 @@ Check that specified model(s) are model definitions.",
   return(final)
 }
 
-require_package <- function(pkg) {
-  if (!requireNamespace(pkg, quietly = TRUE)) {
-    abort(sprintf(
-      "The `%s` package must be installed to use this functionality. It can be installed with install.packages(\"%s\")",
-      pkg,
-      pkg
-    ))
-  }
-}
-
 nest_keys <- function(.data, nm = "data") {
-  # Keys including age
-  keys <- tsibble::key_vars(.data)
-  agevar <- age_var(.data)
-  # Drop Age as a key
-  keys_noage <- keys[!(keys %in% c(agevar, "Age", "AgeGroup"))]
+  keys_noage <- non_age_keys(.data)
+  # Age keys (age and any age group labels) remain the keys of each series
+  age_keys <- setdiff(key_vars(.data), keys_noage)
 
   out <- key_data(.data) |>
     tidyr::unnest(.rows) |>
@@ -211,25 +218,23 @@ nest_keys <- function(.data, nm = "data") {
     row_indices,
     function(x, i, j) {
       out <- if (is.null(j)) x[i, ] else x[i, j]
-      tsibble::build_tsibble_meta(
+      build_tsibble(
         out,
-        key_data = tsibble::as_tibble(list(.rows = list(seq_along(i)))),
-        index = idx,
-        index2 = idx2,
+        key = all_of(age_keys),
+        index = !!sym(idx),
+        index2 = !!sym(idx2),
         ordered = ordered,
         interval = if (length(i) > 1 && regular) {
           tsibble::interval_pull(out[[idx]])
         } else {
           tsibble::interval(.data)
-        }
+        },
+        validate = FALSE
       ) |>
-        as_vital(
-          .age = attr_data$age,
-          .sex = attr_data$sex,
-          .births = attr_data$births,
-          .deaths = attr_data$deaths,
-          .population = attr_data$population
-        )
+        restore_vital(attr_data) |>
+        # Keep the vital variables of keys dropped from each series, so they
+        # can be restored in forecasts and other output
+        `attr<-`("vital", unlist(attr_data))
     },
     x = tsibble::as_tibble(.data),
     j = col_nest
@@ -237,8 +242,13 @@ nest_keys <- function(.data, nm = "data") {
   tsibble::as_tibble(out)
 }
 
+# Vital variables of the data used to fit the models in a mable
+mable_vital_vars <- function(object) {
+  vital_var_list(object[[mable_vars(object)[1]]][[1]]$data)
+}
+
 list_of_models <- function(x = list()) {
-  vctrs::new_vctr(x, class = "lst_mdl")
+  vctrs::new_vctr(x, class = "mdl_lst")
 }
 
 #' @export
@@ -274,7 +284,7 @@ estimate.vital <- function(.data, .model, sex, ...) {
     data = .data,
     env = .model$specials
   )
-  .data <- unclass(.data)[index_var(.data)]
+  .data <- unclass(.data)[c(index_var(.data), key_vars(.data))]
   .data[map_chr(parsed$expressions, rlang::expr_name)] <- resp
   .data[[agevar]] <- age
   if (!is.null(popvar)) {
@@ -320,4 +330,18 @@ new_model <- function(fit = NULL, model, data, response, transformation) {
   )
 }
 
-globalVariables(c(".rows", "data", "calc", "sex"))
+# Models that reshape the data into an age x time matrix need every combination
+check_complete_grid <- function(data, age, index) {
+  n_ages <- length(unique(data[[age]]))
+  n_times <- length(unique(data[[index]]))
+  if (NROW(data) != n_ages * n_times) {
+    abort(paste0(
+      "The data must contain every combination of ",
+      age,
+      " and ",
+      index,
+      ". ",
+      "Use `tsibble::fill_gaps()` to make missing values explicit."
+    ))
+  }
+}

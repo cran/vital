@@ -1,5 +1,5 @@
 Package: vital
-Version: 2.0.3
+Version: 2.1.0
 Type: Package
 Title: Tidy Analysis Tools for Mortality, Fertility, Migration and
         Population Data
@@ -14,9 +14,10 @@ Authors@R: c(
   person("Mitchell", "O'Hara-Wild", role = "ctb", comment = c(ORCID = "0000-0001-6729-7695"))
   )
 Depends: R (>= 4.1.0)
-Imports: cobs, distributional, dplyr, fable, fabletools (>= 0.3.3),
+Imports: cobs, distributional, dplyr, fable, fabletools (>= 0.7.0),
         ggplot2, HMDHFDplus (>= 2.0.8), mgcv, MortalityLaws, patchwork,
-        purrr, rlang, StMoMo, tibble, tidyr, tidyselect, tsibble, vctrs
+        purrr, rlang (>= 1.0.0), rvest, StMoMo, tibble, tidyr,
+        tidyselect, tsibble, vctrs
 Suggests: demography, feasts, future, future.apply, knitr, progressr,
         rmarkdown, testthat (>= 3.0.0)
 License: GPL-3
@@ -24,11 +25,11 @@ URL: https://pkg.robjhyndman.com/vital/,
         https://github.com/robjhyndman/vital
 Encoding: UTF-8
 LazyData: true
-RoxygenNote: 7.3.3
 BugReports: https://github.com/robjhyndman/vital/issues
 VignetteBuilder: knitr
+Config/roxygen2/version: 8.1.0
 NeedsCompilation: no
-Packaged: 2026-02-13 03:03:22 UTC; hyndman
+Packaged: 2026-10-05 03:16:41 UTC; hyndman
 Author: Rob Hyndman [aut, cre, cph] (ORCID:
     <https://orcid.org/0000-0002-2140-5352>),
   Sixian Tang [aut] (ORCID: <https://orcid.org/0000-0002-7292-462X>),
@@ -37,4 +38,4 @@ Author: Rob Hyndman [aut, cre, cph] (ORCID:
     <https://orcid.org/0000-0001-6729-7695>)
 Maintainer: Rob Hyndman <Rob.Hyndman@monash.edu>
 Repository: CRAN
-Date/Publication: 2026-02-13 03:50:02 UTC
+Date/Publication: 2026-10-05 03:50:02 UTC

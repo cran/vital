@@ -11,17 +11,22 @@
 #' See the examples.
 #' @param adjust method to use for adjustment of coefficients \eqn{k_t}.
 #'   Possibilities are
-#'   `"dt"` (Lee-Carter method, the default),
+#'   `"dt"` (Lee-Carter method),
 #'   `"dxt"` (BMS method),
 #'   `"e0"` (Lee-Miller method based on life expectancy) and
-#'   `"none"`.
+#'   `"none"`. If omitted, `"dt"` is used when the data contain deaths and
+#'   population (see [vital_vars()]), and `"none"` otherwise, or when the data
+#'   contain product-ratios from [make_pr()]. The `"dt"` and
+#'   `"dxt"` methods require deaths and population.
 #' @param jump_choice Method used for computation of jump-off point for forecasts.
 #' Possibilities: `"actual"` (use actual rates from final year) and
 #' `"fit"` (use fitted rates).
 #' The original Lee-Carter method used `"fit"` (the default), but Lee and Miller (2001)
-#' and most other authors prefer `"actual"`.
-#' @param scale If TRUE, `bx` and `kt` are rescaled so that `kt` has drift parameter = 1.
-#' @param ... Not used.
+#' and most other authors prefer `"actual"`. With `"actual"`, fitted rates are
+#' used (with a warning) for ages whose rate is zero or missing in the final year.
+#' @param scale If TRUE, `bx` and `kt` are rescaled so that `kt` has drift parameter = -1 (i.e., `kt` decreases by 1 per year on average).
+#' @param ... Not used. An error is given if any arguments are supplied here,
+#' so that misspelled arguments are not silently ignored.
 #'
 #' @references Basellini, U, Camarda, C G, and Booth, H (2022) Thirty years on:
 #' A review of the Lee-Carter method for forecasting mortality.
@@ -51,7 +56,9 @@ LC <- function(
   scale = FALSE,
   ...
 ) {
-  adjust <- match.arg(adjust)
+  rlang::check_dots_empty()
+  # NULL means choose "dt" or "none" depending on the data
+  adjust <- if (missing(adjust)) NULL else match.arg(adjust)
   jump_choice <- match.arg(jump_choice)
   lc_model <- new_model_class("lc", train = train_lc)
   new_model_definition(
@@ -59,8 +66,7 @@ LC <- function(
     !!enquo(formula),
     adjust = adjust,
     jump_choice = jump_choice,
-    scale = scale,
-    ...
+    scale = scale
   )
 }
 
@@ -87,9 +93,8 @@ train_lc <- function(
     age = vvar$age,
     pop = vvar$population,
     deaths = vvar$deaths,
-    rates = colnames(.data)[2],
+    rates = measures,
     adjust = adjust,
-    jump_choice = jump_choice,
     scale = scale
   )
 
@@ -106,6 +111,20 @@ train_lc <- function(
       .innov = if_else(.innov < -1e20, NA, .innov),
     ) |>
     select(all_of(c(indexvar, vvar$age, ".fitted", ".innov")))
+
+  # Jump-off adjustments: the final residuals for "actual", otherwise none
+  last <- fits[fits[[indexvar]] == max(fits[[indexvar]]), ]
+  jump <- if (jump_choice == "actual") last$.innov else rep(0, NROW(last))
+  if (anyNA(jump)) {
+    warning(
+      "Rates are zero or missing in the final year for ages ",
+      paste(last[[vvar$age]][is.na(jump)], collapse = ", "),
+      ". Using fitted rates as the jump-off for these ages.",
+      call. = FALSE
+    )
+    jump[is.na(jump)] <- 0
+  }
+  out$jump <- tibble(!!vvar$age := last[[vvar$age]], .jump = jump)
 
   structure(
     list(
@@ -130,13 +149,8 @@ forecast.LC <- function(
   times = 5000,
   ...
 ) {
-  jump_choice <- object$model$jump_choice
-
-  # simulation/bootstrap not actually used here as forecast.mdl_vtl_ts
-  # handles this using generate() and forecast.LC is never called.
-  # The arguments are included to avoid a warning message, and because this is how it
-  # appears to work to the user.
-
+  # With simulate or bootstrap, forecast.mdl_vtl_ts() uses generate() rather
+  # than this method. The arguments are included so they show in the docs.
   h <- length(unique(new_data[[index_var(new_data)]]))
   agevar <- colnames(object$model$by_x)[1]
   indexvar <- index_var(object$model$by_t)
@@ -145,24 +159,13 @@ forecast.LC <- function(
   fc <- object$model$fit_kt |>
     forecast(h = h)
 
-  # Create forecasts of response series
-  fc2 <- new_data |>
+  # Create forecasts of response series, adjusted to the jump-off rates
+  new_data |>
     left_join(object$model$by_x, by = agevar) |>
     left_join(fc, by = indexvar) |>
-    transmute(fc = ax + bx * kt)
-
-  if (jump_choice == "actual") {
-    # Adjust forecasts based on last year
-    lastresid <- object$fitted[
-      object$fitted[[indexvar]] == max(object$fitted[[indexvar]]),
-    ] |>
-      dplyr::select(all_of(c(agevar, ".innov")))
-    fc2 <- fc2 |>
-      left_join(lastresid, by = agevar) |>
-      mutate(fc = fc + .innov)
-  }
-
-  fc2 |> pull(fc)
+    left_join(object$model$jump, by = agevar) |>
+    transmute(fc = ax + bx * kt + .jump) |>
+    pull(fc)
 }
 
 #' @export
@@ -177,7 +180,7 @@ generate.LC <- function(
   agevar <- age_var(new_data)
   indexvar <- index_var(new_data)
   if (times != length(unique(new_data$.rep))) {
-    stop("We have a problem")
+    stop("`times` must equal the number of replicates (`.rep`) in `new_data`")
   }
 
   # Forecast kt series using random walk with drift term
@@ -187,9 +190,10 @@ generate.LC <- function(
   new_data <- new_data |>
     left_join(x$model$by_x, by = agevar) |>
     left_join(fc, by = c(indexvar, ".rep")) |>
-    mutate(fitted = exp(ax + bx * .sim))
+    left_join(x$model$jump, by = agevar) |>
+    mutate(fitted = ax + bx * .sim + .jump)
 
-  transmute(group_by_key(new_data), ".sim" := fitted)
+  transmute(new_data, .sim = fitted)
 }
 
 #' @export
@@ -203,7 +207,7 @@ glance.LC <- function(x, ...) {
 
 #' @export
 tidy.LC <- function(x, ...) {
-  return(NULL)
+  tidy_coefficients(x$model$by_x, x$model$by_t)
 }
 
 #' @export
@@ -228,15 +232,6 @@ model_sum.LC <- function(x) {
   paste0("LC")
 }
 
-# @examples
-# # Compute Lee-Carter model for Norwegian females, males and total
-# lc <- norway_mortality |>
-#   lee_carter()
-# lc
-# autoplot(lc) +
-#   patchwork::plot_annotation("Lee Carter components for Norway")
-# autoplot(lc$time, kt)
-
 # Based on demography::lca()
 # But assumes any log transformation has already occurred
 
@@ -248,10 +243,20 @@ lca <- function(
   pop,
   deaths,
   adjust,
-  jump_choice,
   scale
 ) {
   index <- tsibble::index_var(data)
+
+  # Choose the adjustment method
+  counts_available <- !is.null(deaths) && !is.null(pop)
+  if (is.null(adjust)) {
+    adjust <- if (counts_available) "dt" else "none"
+  } else if (adjust %in% c("dt", "dxt") && !counts_available) {
+    stop(
+      "adjust = \"", adjust, "\" requires deaths and population variables. ",
+      "Use adjust = \"none\" or \"e0\" instead."
+    )
+  }
 
   # Check transformation
   if (substr(rates, 1, 3) != "log") {
@@ -262,14 +267,15 @@ lca <- function(
 
   # Extract mortality rates and population numbers
   year <- sort(unique(data[[index]]))
-  deltat <- year[2] - year[1]
   ages <- sort(unique(data[[age]]))
   n <- length(ages)
   m <- length(year)
+  check_complete_grid(data, age, index)
+  # The matrices below are filled by age and then year
+  data <- data[order(data[[age]], data[[index]]), ]
 
   logrates <- t(matrix(data[[rates]], nrow = n, ncol = m, byrow = TRUE))
   logrates[logrates == -Inf] <- NA
-  logrates[is.na(logrates)] <- 0
 
   if (!is.null(pop)) {
     pop <- t(matrix(data[[pop]], nrow = n, ncol = m, byrow = TRUE))
@@ -282,14 +288,13 @@ lca <- function(
 
   # Do SVD
   ax <- colMeans(logrates, na.rm = TRUE) # ax is mean of logrates by column
-  if (any(ax < -1e9) | anyNA(ax)) {
+  if (any(ax < -1e9) || anyNA(ax)) {
     # Estimate troublesome values with interpolation
     ax[ax < -1e9] <- NA
-    ax <- stats::approx(seq_along(ax), ax, xout = seq_along(ax))$y
+    ax <- stats::approx(seq_along(ax), ax, xout = seq_along(ax), rule = 2)$y
   }
   clogrates <- sweep(logrates, 2, ax) # central log rates (with ax subtracted) (dimensions m*n)
   # Set missing central rates to 0 (effectively setting mx to ax)
-  clogrates[clogrates == -Inf] <- NA
   clogrates[is.na(clogrates)] <- 0
   # Take SVD
   svd.mx <- svd(clogrates)
@@ -313,7 +318,7 @@ lca <- function(
     for (i in seq(m)) {
       y <- as.numeric(deaths[i, ])
       zi <- as.numeric(z[, i])
-      weight <- as.numeric(zi > -1e-8) # Avoid -infinity due to zero population
+      weight <- as.numeric(is.finite(zi)) # Avoid -infinity due to zero population
       # Prevent warnings if population is non-integer
       yearglm <- stats::glm(
         y ~ offset(zi) - 1 + bx,
@@ -321,7 +326,7 @@ lca <- function(
         weights = weight
       ) |>
         suppressWarnings()
-      ktadj[i] <- yearglm$coef[1]
+      ktadj[i] <- yearglm$coefficients[1]
     }
   } else if (adjust == "dt") {
     # Fit to total deaths
@@ -349,13 +354,10 @@ lca <- function(
     }
   } else if (adjust == "e0") {
     # Fit to life expectancy
-    # stop("Not yet working")
-    startage <- min(data[[age]])
-    agegroup <- ages[4] - ages[3]
     mx <- exp(logrates)
-    e0 <- apply(mx, 1, get.e0, agegroup = ages, sex = sex, startage = startage)
-    FUN2 <- function(p, e0i, ax, bx, ages, sex, startage) {
-      e0i - estimate_e0(p, ax, bx, ages, sex, startage)
+    e0 <- apply(mx, 1, get.e0, agegroup = ages, sex = sex)
+    FUN2 <- function(p, e0i, ax, bx, ages, sex) {
+      e0i - estimate_e0(p, ax, bx, ages, sex)
     }
     for (i in seq(m)) {
       if (!is.na(e0[i])) {
@@ -372,8 +374,7 @@ lca <- function(
           ax = ax,
           bx = bx,
           ages = ages,
-          sex = sex,
-          startage = startage
+          sex = sex
         )
       }
     }
@@ -388,24 +389,25 @@ lca <- function(
     kt <- kt / avdiffk
   }
 
-  # Compute deviances
-  logfit <- fitmx(kt, ax, bx, transform = TRUE)
-  deathsadjfit <- exp(logfit) * pop
-  drift <- mean(diff(kt))
-  ktlinfit <- mean(kt) + drift * (1:m - (m + 1) / 2)
-  deathslinfit <- fitmx(ktlinfit, ax, bx, transform = FALSE) * pop
-  dflogadd <- (m - 2) * (n - 1)
-  # Drop zero deaths from mdev calculation
-  d_nozero <- deaths
-  d_nozero[deaths == 0] <- 0.000001
-  mdevlogadd <- 2 /
-    dflogadd *
-    sum(deaths * log(d_nozero / deathsadjfit) - (deaths - deathsadjfit))
-  dfloglin <- (m - 2) * n
-  mdevloglin <- 2 /
-    dfloglin *
-    sum(deaths * log(d_nozero / deathslinfit) - (deaths - deathslinfit))
-  mdev <- c(mdevlogadd, mdevloglin)
+  # Compute deviances (which need more than two years for their degrees of freedom)
+  mdev <- c(NA_real_, NA_real_)
+  if (counts_available && m > 2) {
+    logfit <- fitmx(kt, ax, bx, transform = TRUE)
+    deathsadjfit <- exp(logfit) * pop
+    drift <- mean(diff(kt))
+    ktlinfit <- mean(kt) + drift * (1:m - (m + 1) / 2)
+    deathslinfit <- fitmx(ktlinfit, ax, bx, transform = FALSE) * pop
+    # Drop zero deaths from mdev calculation
+    d_nozero <- deaths
+    d_nozero[deaths == 0] <- 0.000001
+    # Cells with no population have no expected deaths, so are omitted
+    exposed <- pop > 0
+    deviance <- function(fit) {
+      sum((deaths * log(d_nozero / fit) - (deaths - fit))[exposed])
+    }
+    mdev[1] <- 2 / ((m - 2) * (n - 1)) * deviance(deathsadjfit)
+    mdev[2] <- 2 / ((m - 2) * n) * deviance(deathslinfit)
+  }
   names(mdev) <- c("Mean deviance base", "Mean deviance total")
 
   # First object contains ages
@@ -439,19 +441,19 @@ lca <- function(
   )
 }
 
-estimate_e0 <- function(kt, ax, bx, agegroup, sex, startage = 0) {
+estimate_e0 <- function(kt, ax, bx, agegroup, sex) {
   if (length(kt) > 1) {
     stop("Length of kt greater than 1")
   }
   mx <- c(fitmx(kt, ax, bx))
-  return(get.e0(mx, agegroup, sex, startage = startage))
+  return(get.e0(mx, agegroup, sex))
 }
 
 # Compute expected age from single year mortality rates
 # x contains vector of mortality rates
 # agegroup is vector of ages
 # sex is a string
-get.e0 <- function(x, agegroup, sex, startage = 0) {
+get.e0 <- function(x, agegroup, sex) {
   lt(
     tibble::tibble(age = agegroup, sex = sex, mx = x),
     "sex",
@@ -473,7 +475,7 @@ fitmx <- function(kt, ax, bx, transform = FALSE) {
   }
 }
 
-findroot <- function(FUN, guess, margin, try = 1, ...) {
+findroot <- function(FUN, guess, margin, attempt = 1, ...) {
   # First try in successively larger intervals around best guess
   for (i in 1:5) {
     rooti <- try(
@@ -494,14 +496,14 @@ findroot <- function(FUN, guess, margin, try = 1, ...) {
   }
 
   # Still no luck. Try guessing root using quadratic approximation
-  if (try < 3) {
+  if (attempt < 3) {
     root <- try(quadroot(FUN, guess, 10 * margin, ...), silent = TRUE)
     if (!(inherits(root, "try-error"))) {
-      return(findroot(FUN, root, margin, try + 1, ...))
+      return(findroot(FUN, root, margin, attempt + 1, ...))
     }
     root <- try(quadroot(FUN, guess, 20 * margin, ...), silent = TRUE)
     if (!(inherits(root, "try-error"))) {
-      return(findroot(FUN, root, margin, try + 1, ...))
+      return(findroot(FUN, root, margin, attempt + 1, ...))
     }
   }
 
@@ -530,7 +532,7 @@ quadroot <- function(FUN, guess, margin, ...) {
   y1 <- FUN(x1, ...)
   y2 <- FUN(x2, ...)
   y0 <- FUN(guess, ...)
-  if (is.na(y1) | is.na(y2) | is.na(y0)) {
+  if (is.na(y1) || is.na(y2) || is.na(y0)) {
     stop("Function not defined on interval")
   }
   b <- 0.5 * (y2 - y1) / margin
@@ -564,62 +566,30 @@ newroot <- function(FUN, guess, ...) {
 
 #' @export
 time_components.LC <- function(object, ...) {
-  modelname <- attributes(object)$model
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    ) |>
-    as_tibble()
-  object[[modelname]] <- NULL
-  index <- index_var(object$out[[1]]$by_t)
-  keys <- head(colnames(object), -1)
-  object$out <- lapply(object$out, function(x) as_tibble(x$by_t))
-  object |>
-    tidyr::unnest("out") |>
-    as_tsibble(index = index, key = all_of(keys))
+  index <- index_var(first_fit(object)$fit$model$by_t)
+  unnest_time_components(object, function(x) as_tibble(x$by_t), index)
 }
 
 #' @export
 age_components.LC <- function(object, ...) {
-  modelname <- attributes(object)$model
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    ) |>
-    as_tibble()
-  object[[modelname]] <- NULL
-  object$out <- lapply(object$out, function(x) as_tibble(x$by_x))
-  object |> tidyr::unnest("out")
+  unnest_components(object, function(x) as_tibble(x$by_x))
 }
 
 #' @export
-autoplot.LC <- function(object, age = "Age", ...) {
+autoplot.LC <- function(object, ...) {
   obj_time <- time_components(object)
   obj_x <- age_components(object)
   index <- index_var(obj_time)
   keys <- colnames(obj_time)
   keys <- keys[!(keys %in% c(index, "kt"))]
+  agevar <- colnames(first_fit(object)$fit$model$by_x)[1]
 
   # Set up list of plots
   p <- list()
-  p[[1]] <- age_plot(obj_x, "ax", keys) + ggplot2::ylab("ax")
-  p[[2]] <- age_plot(obj_x, "bx", keys) + ggplot2::ylab("bx")
+  p[[1]] <- key_plot(obj_x, sym(agevar), "ax", keys) + ggplot2::ylab("ax")
+  p[[2]] <- key_plot(obj_x, sym(agevar), "bx", keys) + ggplot2::ylab("bx")
   p[[3]] <- patchwork::guide_area()
   p[[4]] <- time_plot(obj_time, "kt", keys) + ggplot2::labs(x = index, y = "kt")
   patchwork::wrap_plots(p) +
     patchwork::plot_layout(ncol = 2, nrow = 2, guides = "collect")
 }
-
-utils::globalVariables(c(
-  "kt",
-  "ax",
-  "bx",
-  "varprop",
-  "lst_data",
-  "by_x",
-  "by_t"
-))

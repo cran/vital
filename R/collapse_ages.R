@@ -31,7 +31,10 @@ collapse_ages <- function(.data, max_age = 100) {
   # Keys including age
   keys <- tsibble::key_vars(.data)
   age <- attr_data$age
-  keys_noage <- keys[!(keys %in% c(age, "Age", "AgeGroup", "Age_Group"))]
+  if (!(max_age %in% .data[[age]])) {
+    stop("max_age must be one of the ages in .data")
+  }
+  keys_noage <- non_age_keys(.data)
 
   # Identify other columns
   pop <- attr_data$population
@@ -39,9 +42,6 @@ collapse_ages <- function(.data, max_age = 100) {
   births <- attr_data$births
   sex <- attr_data$sex
   rates <- find_measures(.data, c("mx", "mortality", "fx", "fertility", "rate"))
-
-  # Store values for max age in case they are needed
-  max_age_values <- .data[.data[[age]] == max_age, ]
 
   # Compute death and birth counts if they are missing
   for (i in rates) {
@@ -56,15 +56,23 @@ collapse_ages <- function(.data, max_age = 100) {
     }
   }
 
-  # Collapse data by summing for max_age and above
-  ages <- sort(unique(.data[[age]]))
-  collapsed <- .data |>
+  # Collapse data by summing for max_age and above, using the ages of each
+  # group as some groups may not have all ages
+  tbl <- .data |>
     as_tibble() |>
-    dplyr::group_by_at(c(index, keys_noage)) |>
+    dplyr::arrange(dplyr::across(all_of(c(index, keys_noage, age))))
+  collapsed <- tbl |>
+    group_by(across(all_of(c(index, keys_noage)))) |>
     dplyr::reframe(dplyr::across(
       everything(),
       function(x) {
-        collapse_age_vector(x, ages, max_age)
+        collapse_age_vector(
+          x,
+          tbl[[age]][dplyr::cur_group_rows()],
+          max_age,
+          # Rates are recomputed below
+          dplyr::cur_column() %in% c(setdiff(keys, keys_noage), rates)
+        )
       }
     )) |>
     as_tsibble(index = index, key = all_of(c(keys_noage, age)))
@@ -79,22 +87,12 @@ collapse_ages <- function(.data, max_age = 100) {
     } else {
       counts <- NULL
     }
-    if (!is.null(pop) & !is.null(counts)) {
+    if (!is.null(pop) && !is.null(counts)) {
       collapsed[[i]][upper_ages] <- collapsed[[counts]][upper_ages] /
         collapsed[[pop]][upper_ages]
     } else {
+      # Rates were truncated, so keep the value at max_age
       warning("Cannot recompute rates for ", i, ". Using upper age value.")
-      tmp <- max_age_values |>
-        select(index, keys_noage, age, i)
-      colnames(tmp)[colnames(tmp) == i] <- ".new_rate"
-      collapsed <- collapsed |>
-        left_join(tmp, by = c(index, keys_noage, age))
-      collapsed[[i]] <- if_else(
-        upper_ages,
-        collapsed[[".new_rate"]],
-        collapsed[[i]]
-      )
-      collapsed[[".new_rate"]] <- NULL
     }
   }
 
@@ -110,10 +108,10 @@ collapse_ages <- function(.data, max_age = 100) {
   )[, colnames])
 }
 
-collapse_age_vector <- function(x, ages, max_age) {
+collapse_age_vector <- function(x, ages, max_age, truncate = FALSE) {
   if (is.numeric(x)) {
-    # is it an age variable? Keep it as is
-    if (is.constant(diff(x))) {
+    # Truncate age and rate variables, and sum others
+    if (truncate) {
       out <- x[ages <= max_age]
     } else {
       # Sum upper group
@@ -122,19 +120,15 @@ collapse_age_vector <- function(x, ages, max_age) {
   } else if (is.character(x)) {
     # Probably AgeGroup. Add + to upper group
     out <- x[ages <= max_age]
-    out[length(out)] <- paste0(out[length(out)], "+")
+    if (!endsWith(out[length(out)], "+")) {
+      out[length(out)] <- paste0(out[length(out)], "+")
+    }
   } else if (is.logical(x)) {
     # Perhaps OpenInterval variable
-    out <- c(x[ages < max_age], any(x[ages > max_age]))
+    out <- c(x[ages < max_age], any(x[ages >= max_age]))
   } else {
     # No idea what this is, but just truncate
     out <- x[ages <= max_age]
   }
   return(out)
-}
-
-is.constant <- function(x) {
-  x <- as.numeric(x)
-  y <- rep(x[1], length(x))
-  return(isTRUE(all.equal(x, y)))
 }

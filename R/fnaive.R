@@ -1,11 +1,18 @@
 #' Functional naive model
 #'
-#' `FNAIVE()` returns an random walk functional model applied to the formula's response variable as a function of age.
+#' `FNAIVE()` returns a random walk functional model applied to the formula's response variable as a function of age.
+#' Standard deviations that cannot be estimated, such as at ages with fewer
+#' than two finite residuals, are interpolated from neighbouring ages.
+#' Simulations from [generate()] with `bootstrap = TRUE` resample whole years
+#' of residuals, so they keep the correlation between ages. Otherwise, ages are
+#' simulated independently from normal distributions, which understates the
+#' uncertainty of quantities computed across ages, such as life expectancy.
 #'
 #' @aliases report.FNAIVE
 #'
 #' @param formula Model specification.
-#' @param ... Not used.
+#' @param ... Not used. An error is given if any arguments are supplied here,
+#' so that misspelled arguments are not silently ignored.
 #'
 #' @return A model specification.
 #'
@@ -19,8 +26,9 @@
 #' autoplot(fnaive) + ggplot2::scale_y_log10()
 #' @export
 FNAIVE <- function(formula, ...) {
+  rlang::check_dots_empty()
   fnaive_model <- new_model_class("fnaive", train = train_fnaive)
-  new_model_definition(fnaive_model, !!enquo(formula), ...)
+  new_model_definition(fnaive_model, !!enquo(formula))
 }
 
 train_fnaive <- function(.data, ...) {
@@ -30,9 +38,13 @@ train_fnaive <- function(.data, ...) {
   measures <- measured_vars(.data)
   measures <- measures[!(measures %in% c(agevar, vvar$population))]
   measure <- measures[1]
+  # Time step between observations
+  step <- tsibble::default_time_units(tsibble::interval(.data))
   last_measure <- .data |>
     tsibble::as_tibble() |>
-    dplyr::mutate(index = .data[[indexvar]] + 1)
+    dplyr::mutate(
+      index = vctrs::vec_cast(.data[[indexvar]] + step, .data[[indexvar]])
+    )
   last_measure <- last_measure[, c("index", agevar, measure)]
   colnames(last_measure) <- c(indexvar, agevar, ".fitted")
   out <- .data |>
@@ -40,13 +52,42 @@ train_fnaive <- function(.data, ...) {
     left_join(last_measure, by = c(indexvar, agevar)) |>
     mutate(
       .resid = .data[[measure]] - .fitted,
+      # Infinite values (e.g. log of zero rates) are treated as missing
+      .resid = if_else(is.finite(.resid), .resid, NA),
       .innov = .resid
     )
   model <- out |>
     group_by(across(all_of(agevar))) |>
     summarise(sigma = sd(.resid, na.rm = TRUE))
+  model$sigma <- fill_by_age(model$sigma, model[[agevar]])
+  # Random walks start from the last finite observation for each age
+  obs <- as_tibble(.data)[is.finite(.data[[measure]]), c(indexvar, agevar, measure)]
+  obs <- obs[order(obs[[agevar]], obs[[indexvar]]), ]
+  last <- obs[!duplicated(obs[[agevar]], fromLast = TRUE), ]
+  ages <- sort(unique(.data[[agevar]]))
+  # Ages with no finite values take their starting values from neighbouring ages
+  none <- ages[!(ages %in% last[[agevar]])]
+  stale <- ages[!(ages %in% c(none, last[[agevar]][last[[indexvar]] == max(.data[[indexvar]])]))]
+  if (length(none) > 0L) {
+    warning(
+      "No finite values for ages ",
+      paste(none, collapse = ", "),
+      ". Interpolating their starting values from neighbouring ages.",
+      call. = FALSE
+    )
+    start <- last[[measure]][match(ages, last[[agevar]])]
+    last <- tibble(!!agevar := ages, !!measure := fill_by_age(start, ages))
+  }
+  if (length(stale) > 0L) {
+    warning(
+      "Values are zero or missing in the final year for ages ",
+      paste(stale, collapse = ", "),
+      ". Using the last finite value as the starting point for these ages.",
+      call. = FALSE
+    )
+  }
   out <- out |>
-    as_tsibble(index = indexvar, key = agevar) |>
+    as_tsibble(index = indexvar, key = all_of(agevar)) |>
     as_vital(.age = agevar) |>
     select(all_of(c(indexvar, agevar)), everything())
 
@@ -54,6 +95,8 @@ train_fnaive <- function(.data, ...) {
     list(
       fitted = out,
       model = model,
+      last = last[c(agevar, measure)],
+      response = measure,
       nobs = sum(!is.na(.data[[measure]]))
     ),
     class = "FNAIVE"
@@ -72,34 +115,19 @@ forecast.FNAIVE <- function(
   times = 5000,
   ...
 ) {
-  # simulation/bootstrap not actually used here as forecast.mdl_vtl_ts
-  # handles this using generate() and forecast.LC is never called.
-  # The arguments are included so they show in the docs
-  # Similarly for h and point_forecast
+  # With simulate or bootstrap, forecast.mdl_vtl_ts() uses generate() rather
+  # than this method. The arguments are included so they show in the docs.
   agevar <- age_var(new_data)
   indexvar <- index_var(object$fitted)
-  h <- length(unique(new_data[[indexvar]]))
-  fc <- object$fitted |>
-    as_tsibble() |>
-    left_join(object$model, by = agevar) |>
-    group_by(!!sym(agevar)) |>
-    dplyr::group_modify(function(x, ...) {
-      index <- colnames(x)[[1]]
-      measure <- colnames(x)[[2]]
-      mean <- x[[measure]][x[[index]] == max(x[[index]])]
-      sigma <- x$sigma[1]
-      out <- tibble(
-        horizon = seq(h),
-        mean = rep(mean, h),
-        sigma = sigma * sqrt(seq(h))
-      ) |>
-        mutate(fc = distributional::dist_normal(mean, sigma))
-      out[, c("horizon", "fc")]
-    })
-  new_data$horizon <- new_data[[indexvar]] - min(new_data[[indexvar]]) + 1
-  new_data |>
-    left_join(fc, by = c("horizon", agevar)) |>
-    pull(fc)
+  measure <- object$response
+  last <- object$last
+  horizon <- match(new_data[[indexvar]], sort(unique(new_data[[indexvar]])))
+  ages <- new_data[[agevar]]
+  sigma <- object$model$sigma[match(ages, object$model[[agevar]])]
+  distributional::dist_normal(
+    last[[measure]][match(ages, last[[agevar]])],
+    sigma * sqrt(horizon)
+  )
 }
 
 #' @export
@@ -114,31 +142,38 @@ generate.FNAIVE <- function(
   agevar <- age_var(new_data)
   indexvar <- index_var(x$fitted)
   h <- length(unique(new_data[[indexvar]]))
-  reps <- length(unique(new_data[[".rep"]]))
-  if (times != reps) {
-    stop("We have a problem")
+  reps <- unique(new_data[[".rep"]])
+  if (times != length(reps)) {
+    stop("`times` must equal the number of replicates (`.rep`) in `new_data`")
   }
-  measure <- colnames(x$fitted)[3]
-  setup <- x$fitted[, c(indexvar, agevar, measure, ".innov")] |>
-    left_join(x$model, by = agevar) |>
-    tidyr::expand_grid(.rep = unique(new_data$.rep)) |>
-    group_by(!!sym(agevar), .rep)
+  measure <- x$response
+  last <- x$last
+  ages <- last[[agevar]]
+  sigma <- x$model$sigma[match(ages, x$model[[agevar]])]
+  # Innovations for each age (one per column), ordered by horizon within
+  # replicate. Bootstrapped innovations take all ages from one residual year.
+  n <- h * times
   if (bootstrap) {
-    out <- setup |>
-      dplyr::group_modify(function(x, ...) {
-        measure <- colnames(x)[[2]]
-        innov <- sample(x$.innov, size = h, replace = TRUE)
-        tibble(horizon = seq(h), .sim = tail(x[[measure]], 1) + cumsum(innov))
-      })
+    innov <- resample_years(x$fitted, agevar, ages, n, sigma)
   } else {
-    out <- setup |>
-      dplyr::group_modify(function(x, ...) {
-        measure <- colnames(x)[[2]]
-        innov <- stats::rnorm(n = h, sd = x$sigma[1])
-        tibble(horizon = seq(h), .sim = tail(x[[measure]], 1) + cumsum(innov))
-      })
+    innov <- vapply(
+      seq_along(ages),
+      function(i) stats::rnorm(n, sd = sigma[i]),
+      numeric(n)
+    )
   }
-  new_data$horizon <- new_data[[indexvar]] - min(new_data[[indexvar]]) + 1
+  # Cumulate innovations over the horizon for each path (one per column)
+  paths <- apply(matrix(innov, nrow = h), 2, cumsum)
+  out <- tibble(
+    !!agevar := rep(ages, each = n),
+    .rep = rep(rep(reps, each = h), length(ages)),
+    horizon = rep(seq_len(h), times * length(ages)),
+    .sim = c(paths) + rep(last[[measure]], each = n)
+  )
+  new_data$horizon <- match(
+    new_data[[indexvar]],
+    sort(unique(new_data[[indexvar]]))
+  )
   new_data |>
     left_join(out, by = c("horizon", agevar, ".rep")) |>
     select(-horizon)
@@ -151,7 +186,7 @@ glance.FNAIVE <- function(x, ...) {
 
 #' @export
 tidy.FNAIVE <- function(x, ...) {
-  NULL
+  tidy_coefficients(x$model)
 }
 
 #' @export
@@ -166,61 +201,18 @@ model_sum.FNAIVE <- function(x) {
 }
 
 #' @export
-autoplot.FNAIVE <- function(object, age = "Age", ...) {
-  modelname <- attributes(object)$model
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    )
-  object[[modelname]] <- NULL
-  object <- object |>
-    tidyr::unnest("out")
-  keys <- colnames(object)
-  keys <- keys[!(keys %in% c("sigma", age))]
-  nk <- length(keys)
-  aes_spec <- list(x = sym(age), y = expr(sigma))
-  if (nk > 0) {
-    aes_spec[["colour"]] <- expr(interaction(!!!syms(keys), sep = "/"))
-  }
-  p <- ggplot(object, eval_tidy(expr(aes(!!!aes_spec)))) +
-    geom_line() +
-    ggplot2::labs(x = age, y = "Sigma")
-  if (nk > 1) {
-    p <- p +
-      ggplot2::guides(
-        colour = ggplot2::guide_legend(paste0(keys, collapse = "/"))
-      )
-  }
-  p
+autoplot.FNAIVE <- function(
+  object,
+  age = NULL,
+  ...
+) {
+  model_component_plot(object, age, "sigma") + ggplot2::ylab("Sigma")
 }
 
 #' @export
-age_components.FNAIVE <- function(object, ...) {
-  modelname <- attributes(object)$model
-  object <- object |>
-    mutate(
-      out = purrr::map(object[[modelname]], function(x) {
-        x$fit$model
-      })
-    ) |>
-    as_tibble()
-  object[[modelname]] <- NULL
-  object |> tidyr::unnest("out")
-}
+age_components.FNAIVE <- age_components.FMEAN
 
 #' @export
 time_components.FNAIVE <- function(object, ...) {
   stop("FNAIVE objects have no time components")
 }
-
-globalVariables(c(
-  ".resid",
-  "sigma",
-  "std.error",
-  "stat",
-  ".innov",
-  "fit",
-  "horizon"
-))
