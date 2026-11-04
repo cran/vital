@@ -372,14 +372,12 @@ code > span.er { color: #a61717; background-color: #e3d2d2; }
 <span id="cb1-5"><a href="#cb1-5" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">2025</span>)</span></code></pre></div>
 <p>The vital package can be used for stochastic population forecasting
 with coherent components. This is based on the papers by <span class="citation">Hyndman and Booth (2008)</span> and <span class="citation">Hyndman et al. (2013)</span>. Following <span class="citation">Hyndman and Booth (2008)</span>, we use the following
-demographic growth-balance equations for each sex: <span class="math display">\[
-\begin{aligned}
+demographic growth-balance equations for each sex: <span class="math display">\[\begin{aligned}
 P_{t+1}(x+1) &amp;= P_t(x) - D_t(x,x+1) + G_t(x,x+1), \qquad x =
 0,1,\dots,p-2,\\
 P_{t+1}(p+) &amp;= P_t(p-1) + P_t(p+) - D_t(p-1+,p+) + G_t(p-1+,p+),\\
 P_{t+1}(0) &amp;= B_t - D_t(B,0) + G_t(B,0),
-\end{aligned}
-\]</span> where</p>
+\end{aligned}\]</span> where</p>
 <ul>
 <li><span class="math inline">\(P_t(x)\)</span> is the population aged
 <span class="math inline">\(x\)</span> on 1 January of year <span class="math inline">\(t\)</span>, and <span class="math inline">\(p+\)</span> denotes the open-ended upper age
@@ -396,14 +394,12 @@ year <span class="math inline">\(t\)</span> of persons aged <span class="math in
 net migrants.</li>
 </ul>
 <p>These are cohort rhomboids in the Lexis diagram. The cohort deaths
-are estimated from the survivorship ratios of the life table: <span class="math display">\[
-\begin{aligned}
+are estimated from the survivorship ratios of the life table: <span class="math display">\[\begin{aligned}
 D_t(x,x+1) &amp;= P_t(x)[1 - L(x+1)/L(x)], \qquad x = 0,1,\dots,p-2,\\
 D_t(p-1+,p+) &amp;= [P_t(p-1) + P_t(p+)][1 - T(p)/T(p-1)],\\
 D_t(B,0) &amp;= B_t[1 - L(0)/l(0)],
-\end{aligned}
-\]</span> where <span class="math inline">\(L(x)\)</span> denotes
-person-years lived at age <span class="math inline">\(x\)</span>, <span class="math inline">\(T(x)\)</span> denotes person-years lived at age
+\end{aligned}\]</span> where <span class="math inline">\(L(x)\)</span>
+denotes person-years lived at age <span class="math inline">\(x\)</span>, <span class="math inline">\(T(x)\)</span> denotes person-years lived at age
 <span class="math inline">\(x\)</span> and older, and <span class="math inline">\(l(0)\)</span> is the radix of the life table. Net
 migration is then estimated as the residual from the growth-balance
 equations. The <code>net_migration()</code> function returns these

@@ -1,6 +1,6 @@
-53dc877c00a9c0d3fa4b42d75ebc1fe7 *DESCRIPTION
+d6f35f17856d3294c907d18aa4338902 *DESCRIPTION
 aa38f1b0b64f34733d1203c85fc55996 *NAMESPACE
-be1cd0f0227025582085020f322e5fda *NEWS.md
+7884e37ae2440c6dd204c9eb993d6d60 *NEWS.md
 3f2fc6902d0bdf48767af08e63e31f3a *R/FDM.R
 1b6a9bac9652b981de155ae64d310883 *R/LC.R
 2951ec21ee0ac14c86226d0326db0206 *R/STMF.R
@@ -42,7 +42,7 @@ c4367420a846af0956cf5f04af9b8cf4 *R/vital.R
 f7cc3d85f3362203c3c18ff795fac936 *R/vital_package.R
 8d258814408ea3f2c670a4b85669adaf *R/vital_vars.R
 af4bd23ad0dda30fd3269dae307b3072 *README.md
-efccd0875357ef6f1782477d004b191b *build/vignette.rds
+66c70a2c97ce6034fb7e13d1caa4f235 *build/vignette.rds
 331ee9ef240079fd149db5549446131f *data/norway_births.rda
 82b5a05e2c747c9d78d2c00bb92d9ba0 *data/norway_fertility.rda
 5e088ba3265251283cf3eb30ef60250f *data/norway_mortality.rda
@@ -51,7 +51,7 @@ efccd0875357ef6f1782477d004b191b *build/vignette.rds
 81da8466778d1ef56a89b11694cef0b2 *inst/doc/intro.html
 9f787ea9e40d34630e4094866fe36684 *inst/doc/population_forecasting.R
 35c0136753a0e521b820319f4313c1ac *inst/doc/population_forecasting.Rmd
-f1755a78a2b5f2bce9cf7ea4d2426349 *inst/doc/population_forecasting.html
+5f6389bc6a442492a09746aebed7d3f1 *inst/doc/population_forecasting.html
 bd3f883afef041cdca0cf43d64437e29 *man/FDM.Rd
 0227ff7a9e28cc5e51eefae4d0e5841d *man/FMEAN.Rd
 8f4879d64a67f23a051ed78a1bbf0172 *man/FNAIVE.Rd
@@ -125,7 +125,7 @@ f61c847ea65b8f382a0a93728ddc0ecc *tests/testthat/test-collapse_ages.R
 4b0ecc4cdb0ac59fa63a19d0132f98cf *tests/testthat/test-interpolate.R
 368eff3d2ba3ecc3dd75f3c85c2b92c7 *tests/testthat/test-ktdb.R
 bf3802ad0e0e00bded9cfbfde5214586 *tests/testthat/test-lifetable.R
-d070bc6d27c1fca32a5eb3a4feb0066e *tests/testthat/test-model-parallel.R
+b217479b60def928a7e8a359f43774dc *tests/testthat/test-model-parallel.R
 2034ed57277126e054266c0a23adc1e8 *tests/testthat/test-net_migration.R
 ab0c0883edd859504c6fe7eb12efa7b2 *tests/testthat/test-popsim.R
 3070c72fe79b37bc947b5ace0a8141cd *tests/testthat/test-smooth-mortality-law.R
