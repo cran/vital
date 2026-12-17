@@ -31,10 +31,9 @@ test_that("Functional mean", {
   expect_identical(NROW(fc), 444L)
   expect_equal(
     fc |>
-      dplyr::filter(Sex == "Female", Age == 0, Year == 2024) |>
+      dplyr::filter(Sex == "Female", Age == 0, Year == 2025) |>
       dplyr::pull(.mean),
-    0.002341783,
-    tolerance = 1e-7
+    mean(rates_age0)
   )
   # Simulated innovations should use the sigma for each age
   set.seed(1)
@@ -243,5 +242,17 @@ test_that("forecast() warns that h is ignored when new_data is given", {
     fc <- forecast(fit, new_data = nd, h = 5),
     "`h` will be ignored"
   )
-  expect_equal(unique(fc$Year), 2024)
+  expect_equal(unique(fc$Year), 2025)
+})
+
+test_that("Transformations can use variables local to a function", {
+  nor <- norway_mortality |> dplyr::filter(Sex == "Female", Year > 2010)
+  fit_local <- function(data) {
+    lambda <- 0.2
+    model(data, m = FMEAN(fabletools::box_cox(Mortality, lambda)))
+  }
+  fit <- fit_local(nor)
+  direct <- model(nor, m = FMEAN(fabletools::box_cox(Mortality, 0.2)))
+  expect_equal(forecast(fit, h = 2)$.mean, forecast(direct, h = 2)$.mean)
+  expect_equal(augment(fit)$.fitted, augment(direct)$.fitted)
 })

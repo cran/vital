@@ -62,7 +62,7 @@ In the simulation of future populations, half of each cohort's net migrants are 
 
 To simulate future births, deaths and net migrants, we develop three functional data models for fertility, mortality and migration. The models for mortality and migration use coherent components, so that the rates for males and females do not diverge over time.
 
-The following example uses Norwegian mortality data up to 2023 and fertility data up to 2022, and produces simulated populations for the ten future years. Different models are used for each component to demonstrate the flexibility of the package, but other models can be used as well.
+The following example uses Norwegian mortality and fertility data up to 2024, and produces simulated populations for ten future years. Different models are used for each component to demonstrate the flexibility of the package, but other models can be used as well.
 
 ## Mortality model
 
@@ -79,7 +79,7 @@ autoplot(fit_mortality, 2)
 
 ## Fertility model
 
-For fertility, we use a functional mean model with a square root transformation, applied to the last 12 years of data. The plotted model shows the fitted values on the square root scale.
+For fertility, we use a functional mean model with a square root transformation, applied to the last 14 years of data. The plotted model shows the fitted values on the square root scale.
 
 ```{r fertility, fig.cap="", fig.alt = "Fitted values of the functional mean model for fertility rates."}
 fit_fertility <- norway_fertility |>
@@ -92,6 +92,8 @@ autoplot(fit_fertility)
 ## Net migration model
 
 For net migration, we use a coherent functional data model. Because net migration values can be positive or negative, we can't take products and ratios. Instead, we need to compute the means and corresponding differences using the `make_sd()` function.
+
+The population on 1 January must be the population variable of the mortality object, as it is for `norway_mortality`. Otherwise, set it using `as_vital(.population = )`. Exposures should not be used here.
 
 ```{r migration, fig.cap="", fig.alt="First two components of the functional data model for net migration."}
 netmig <- net_migration(
@@ -123,7 +125,7 @@ future <- generate_population(
 
 One replicate is plotted below, along with the last few years of historical data.
 
-```{r population_plot, fig.cap="", fig.alt="Simulated population for the first replicate."}
+```{r population_plot, fig.cap="", fig.alt="Simulated population for one replicate."}
 future |>
   filter(.rep == "100") |>
   ggplot(aes(x = Age, y = Population, group = Year, color = Year)) +
@@ -137,7 +139,7 @@ future |>
   facet_grid(. ~ Sex)
 ```
 
-The simulated populations can be used to compute any quantities that can be derived from populations numbers by sex and age. For example, the mean age of the population for the next 10 years
+The simulated populations can be used to compute any quantities that can be derived from population numbers by sex and age. For example, the mean age of the population for the next 10 years is computed as follows.
 
 ```{r mean_age}
 future |>

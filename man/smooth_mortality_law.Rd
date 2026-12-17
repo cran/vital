@@ -2,7 +2,7 @@
 % Please edit documentation in R/smooth_mortality_law.R
 \name{smooth_mortality_law}
 \alias{smooth_mortality_law}
-\title{Function to smooth mortality rates using MortalityLaw package}
+\title{Smooth mortality rates using the MortalityLaws package}
 \usage{
 smooth_mortality_law(.data, .var, law = "gompertz", ...)
 }
@@ -21,11 +21,11 @@ vital with added columns containing smoothed values and their standard errors
 }
 \description{
 This smoothing function allows smoothing of a variable in a vital object using
-the MortalityLaw package.
+the MortalityLaws package.
 The vital object is returned along with some additional columns containing
 information about the smoothed variable: \code{.smooth} containing the
 smoothed values, and \code{.smooth_se} containing the corresponding standard errors.
-If \code{.data} has deaths and population variables (see \code{\link[=vital_vars]{vital_vars()}}), the law
+If \code{.data} has deaths and exposure (or population) variables (see \code{\link[=vital_vars]{vital_vars()}}), the law
 is fitted to these; otherwise it is fitted to \code{.var}.
 The standard errors are approximate: they are the smoothed values multiplied
 by the residual standard deviation of the log rates and by \eqn{\sqrt{p/n}},

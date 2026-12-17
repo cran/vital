@@ -63,3 +63,19 @@ test_that("net_migration names estimated deaths Deaths when there is no deaths v
   expect_identical(vital_vars(mig)[["deaths"]], "Deaths")
   expect_true(all(mig$Deaths >= 0))
 })
+
+test_that("net_migration uses the population at 1 January", {
+  pop <- norway_mortality |> dplyr::filter(Sex != "Total", Year > 2015)
+  births <- norway_births |> dplyr::filter(Year > 2015)
+  mig <- net_migration(pop, births)
+  expect_identical(vital_vars(mig)[["population"]], "Population")
+  # The names of the variables do not matter
+  renamed <- pop |>
+    dplyr::rename(Befolkning = Population, Population = Exposures)
+  expect_equal(net_migration(renamed, births)$NetMigration, mig$NetMigration)
+  # Exposures are not used instead
+  expect_error(
+    net_migration(dplyr::select(pop, -Population), births),
+    "No population variable found"
+  )
+})

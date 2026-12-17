@@ -41,7 +41,7 @@ test_that("collapse_ages works with abridged age groups", {
   top <- x |> dplyr::filter(Age == 85)
   upper <- ab |> dplyr::filter(Age >= 85)
   expect_equal(top$Deaths, sum(upper$Deaths))
-  expect_equal(top$Mortality, sum(upper$Deaths) / sum(upper$Population))
+  expect_equal(top$Mortality, sum(upper$Deaths) / sum(upper$Exposures))
 })
 
 test_that("collapse_ages keeps the open interval at the top age", {
@@ -94,7 +94,7 @@ test_that("collapse_ages() sums count columns even when they are constant over a
   n_upper <- sum(x$Age >= 100)
   expect_equal(out$Deaths[out$Age == 100], n_upper)
   expect_equal(out$Extra[out$Age == 100], 2 * n_upper)
-  expect_equal(out$Mortality[out$Age == 100], n_upper / sum(x$Population[x$Age >= 100]))
+  expect_equal(out$Mortality[out$Age == 100], n_upper / sum(x$Exposures[x$Age >= 100]))
 })
 
 test_that("collapse_ages works when a group is missing an age", {
@@ -120,7 +120,7 @@ test_that("collapse_ages recomputes rates from population when counts are missin
   top <- x |> filter(Age >= 90, Year == 2016)
   expect_equal(
     out$Mortality[out$Age == 90 & out$Year == 2016],
-    sum(top$Mortality * top$Population) / sum(top$Population)
+    sum(top$Mortality * top$Exposures) / sum(top$Exposures)
   )
   # The temporary counts are not returned
   expect_identical(colnames(out), colnames(x))
@@ -128,7 +128,7 @@ test_that("collapse_ages recomputes rates from population when counts are missin
   f <- norway_fertility |>
     filter(Year == 2000) |>
     mutate(Population = 1000 + Age) |>
-    as_vital(.population = "Population")
+    as_vital(.exposure = "Population")
   out_f <- collapse_ages(f, max_age = 45)
   top_f <- f |> filter(Age >= 45)
   expect_equal(
@@ -139,4 +139,28 @@ test_that("collapse_ages recomputes rates from population when counts are missin
 
 test_that("collapse_ages requires a vital", {
   expect_error(collapse_ages(tibble::tibble(Age = 1:3)), "needs to be a vital object")
+})
+
+test_that("collapse_ages keeps the units of fertility rates", {
+  f <- norway_fertility |>
+    filter(Year > 2015) |>
+    mutate(Births = Fertility * Exposures) |>
+    as_vital(.births = "Births")
+  per_woman <- collapse_ages(f, max_age = 45)
+  per_1000 <- f |>
+    mutate(Fertility = 1000 * Fertility) |>
+    collapse_ages(max_age = 45)
+  expect_equal(per_1000$Fertility, 1000 * per_woman$Fertility)
+  expect_equal(per_1000$Births, per_woman$Births)
+})
+
+test_that("collapse_ages() keeps groups that stop before max_age", {
+  nor <- norway_mortality |>
+    dplyr::filter(Year == 2000, Sex != "Total", !(Sex == "Male" & Age >= 90))
+  collapsed <- collapse_ages(nor, max_age = 100)
+  male <- function(x) dplyr::filter(x, Sex == "Male")
+  expect_equal(male(collapsed)$Deaths, male(nor)$Deaths)
+  expect_equal(male(collapsed)$Mortality, male(nor)$Mortality)
+  expect_equal(max(dplyr::filter(collapsed, Sex == "Female")$Age), 100)
+  expect_error(collapse_ages(norway_births), "No age variable")
 })

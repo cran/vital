@@ -87,7 +87,7 @@ test_that("generate_population works without a fertility model", {
 
 test_that("generate_population uses the vital variable names", {
   pop2 <- pop |>
-    dplyr::rename(year = Year, age = Age, sex = Sex, Exposure = Population)
+    dplyr::rename(year = Year, age = Age, sex = Sex, jan_pop = Population)
   mort2 <- pop2 |> model(m = FMEAN(Mortality))
   fert2 <- norway_fertility |>
     dplyr::filter(Year > 2015) |>
@@ -112,7 +112,7 @@ test_that("generate_population uses the vital variable names", {
   expect_identical(tsibble::index_var(out), "year")
   expect_identical(
     vital_vars(out),
-    c(age = "age", sex = "sex", population = "Exposure")
+    c(age = "age", sex = "sex", population = "jan_pop")
   )
 })
 
@@ -298,7 +298,7 @@ test_that("generate_population undoes product-ratio mortality models", {
   later <- out |>
     tibble::as_tibble() |>
     dplyr::summarise(total = sum(Population), .by = c(Year, .rep))
-  expect_true(all(later$total[later$Year == 2025] <= later$total[later$Year == 2024]))
+  expect_true(all(later$total[later$Year == 2026] <= later$total[later$Year == 2025]))
 })
 
 test_that("generate_population checks its arguments", {
@@ -339,4 +339,43 @@ test_that("generate_population identifies the female sex", {
     generate_population(unlabelled, h = 1, n_reps = 2),
     "Setting female to A$"
   )
+})
+
+test_that("generate_population starts from the population at 1 January", {
+  start <- pop |> dplyr::filter(Year == max(Year))
+  # With no births, deaths or migration, everyone gets one year older
+  row <- start |> dplyr::filter(Age == 50, Sex == "Female")
+  expect_false(round(row$Exposures) == row$Population)
+  out <- start |>
+    dplyr::rename(Befolkning = Population) |>
+    generate_population(h = 1, n_reps = 1)
+  expect_identical(vital_vars(out)[["population"]], "Befolkning")
+  expect_equal(out$Befolkning[out$Age == 51 & out$Sex == "Female"], row$Population)
+  # Exposures are not used instead
+  expect_error(
+    generate_population(dplyr::select(start, -Population), h = 1, n_reps = 1),
+    "No population variable found"
+  )
+})
+
+test_that("generate_population() checks the starting population", {
+  pop <- norway_mortality |> dplyr::filter(Year == 2020, Sex != "Total")
+  nosex <- as_vital(
+    tsibble::as_tsibble(pop),
+    .age = "Age",
+    .population = "Population"
+  )
+  expect_error(generate_population(nosex, h = 1, n_reps = 1), "sex variable")
+  two <- dplyr::bind_rows(
+    dplyr::mutate(tibble::as_tibble(pop), Country = "A"),
+    dplyr::mutate(tibble::as_tibble(pop), Country = "B")
+  ) |>
+    as_vital(
+      index = Year,
+      key = c(Age, Sex, Country),
+      .age = "Age",
+      .sex = "Sex",
+      .population = "Population"
+    )
+  expect_error(generate_population(two, h = 1, n_reps = 1), "only one population")
 })

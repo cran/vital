@@ -35,8 +35,7 @@ train_fnaive <- function(.data, ...) {
   indexvar <- index_var(.data)
   vvar <- vital_var_list(.data)
   agevar <- vvar$age
-  measures <- measured_vars(.data)
-  measures <- measures[!(measures %in% c(agevar, vvar$population))]
+  measures <- setdiff(measured_vars(.data), agevar)
   measure <- measures[1]
   # Time step between observations
   step <- tsibble::default_time_units(tsibble::interval(.data))
@@ -174,7 +173,8 @@ generate.FNAIVE <- function(
     new_data[[indexvar]],
     sort(unique(new_data[[indexvar]]))
   )
-  new_data |>
+  # Joins are much faster with tibbles than with vitals
+  as_tibble(new_data) |>
     left_join(out, by = c("horizon", agevar, ".rep")) |>
     select(-horizon)
 }

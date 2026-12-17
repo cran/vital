@@ -88,8 +88,7 @@ train_fdm <- function(
   indexvar <- index_var(.data)
   vvar <- vital_var_list(.data)
   agevar <- vvar$age
-  measures <- measured_vars(.data)
-  measures <- measures[!(measures %in% c(agevar, vvar$population))]
+  measures <- setdiff(measured_vars(.data), agevar)
   measures <- measures[1]
   out <- fdm(
     .data,
@@ -184,14 +183,15 @@ generate.FDM <- function(
   names(fc)[-(1:2)] <- names(x$ts_models)
 
   # Create simulations of response series
-  fc <- new_data |>
+  # Joins are much faster with tibbles than with vitals
+  fc <- as_tibble(new_data) |>
     left_join(x$model$by_x, by = agevar) |>
     left_join(fc, by = c(indexvar, ".rep"))
   fc$out <- fc$mean
   for (i in seq_along(x$ts_models)) {
     fc$out <- fc$out + fc[[paste0("beta", i)]] * fc[[paste0("phi", i)]]
   }
-  transmute(fc, .sim = out)
+  mutate(fc, .sim = out)
 }
 
 #' @export
@@ -283,8 +283,7 @@ fdm <- function(
   indexvar <- index_var(data)
   vvar <- vital_var_list(data)
   agevar <- vvar$age
-  measures <- measured_vars(data)
-  measures <- measures[!(measures %in% c(agevar, vvar$population))]
+  measures <- setdiff(measured_vars(data), agevar)
   measures <- measures[1]
 
   # Create rates matrix

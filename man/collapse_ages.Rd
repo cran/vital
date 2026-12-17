@@ -2,8 +2,7 @@
 % Please edit documentation in R/collapse_ages.R
 \name{collapse_ages}
 \alias{collapse_ages}
-\title{Collapse upper ages into a single age group. Counts are summed while
-rates are recomputed where possible.}
+\title{Collapse upper ages into a single age group}
 \usage{
 collapse_ages(.data, max_age = 100)
 }
@@ -17,15 +16,18 @@ A vital object with the same variables as \code{.data}, but with the upper
 ages collapsed into a single age group.
 }
 \description{
-Collapse upper ages into a single age group. Counts are summed while
-rates are recomputed where possible.
+Counts are summed while rates are recomputed where possible.
 }
 \details{
 If the object includes deaths,
-population and mortality rates, then deaths and population are summed and
-mortality rates are recomputed as deaths/population. But if the object contains
-mortality rates but not deaths and population, then the last rate remains
-unchanged (and a warning is generated).
+exposures and mortality rates, then deaths and exposures are summed and
+mortality rates are recomputed as deaths/exposures. The population variable is used
+if there is no exposure variable (see \code{\link[=vital_vars]{vital_vars()}}). But if the object contains
+mortality rates but neither exposures nor population, then the last rate remains
+unchanged (and a warning is generated). Rates are identified using the mortality
+and fertility variables of the object, or by names such as \code{Mortality}, \code{mx},
+\code{Fertility} or \code{fx}. Any other numeric variables are assumed to be counts.
+Fertility rates can be per woman or per 1000 women.
 }
 \examples{
 norway_mortality |>

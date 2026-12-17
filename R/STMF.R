@@ -21,7 +21,6 @@
 #'   password = "FF!5xeEFa6"
 #' )
 #' }
-#'
 #' @export
 read_stmf <- function(country, username, password) {
   # Get country code
@@ -153,7 +152,8 @@ stmf_to_vital <- function(stmf_data) {
     index = c("YearWeek"),
     key = c("Sex", "Age_group"),
     .sex = "Sex",
-    .deaths = "Deaths"
+    .deaths = "Deaths",
+    .mortality = "Mortality"
   )
 
   return(vital_data)

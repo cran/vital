@@ -1,14 +1,14 @@
 #' Compute period life tables from age-specific mortality rates
 #'
 #' All available years and ages are included in the tables.
-#' $qx = mx/(1 + ((1-ax) * mx))$ as per Chiang (1984).
+#' \eqn{q_x = m_x/(1 + (1-a_x) m_x)} for single years of age, as per Chiang (1984).
 #' Ages can be single years, abridged (0, 1, 5, 10, ...), or 5-year groups
 #' starting at age 5 or above.
 #' Missing mortality rates are interpolated (on the log scale) from
 #' neighbouring ages, with a warning.
 #'
 #' @param .data A `vital` including an age variable and a variable containing mortality rates.
-#' @param mortality Variable in `.data` containing Mortality rates (mx). If omitted, the variable with name  `mx`, `Mortality` or `Rate` will be used (not case sensitive).
+#' @param mortality Variable in `.data` containing Mortality rates (mx). If omitted, the mortality variable of `.data` is used (see [vital_vars()]), or otherwise the variable with name `mx`, `Mortality` or `Rate` (not case sensitive).
 #'
 #' @author Rob J Hyndman
 #' @return A vital object containing the index, keys, and the new life table
@@ -29,18 +29,20 @@
 #' @export
 
 life_table <- function(.data, mortality) {
+  .data <- ungroup(.data)
   # Mortality variable
   mortality_quo <- enquo(mortality)
   if (!quo_is_missing(mortality_quo)) {
     mortality <- as_name(mortality_quo)
   } else {
-    mortality <- find_measure(.data, c("mx", "mortality", "rate"))
+    mortality <- find_rates(.data, "mortality", c("mx", "mortality", "rate"))[1]
   }
   if (is.na(mortality) || !(mortality %in% colnames(.data))) {
-    vvar <- vital_var_list(.data)
-    if (!is.null(vvar$deaths) && !is.null(vvar$population)) {
-      # Compute Mx from deaths and population
-      .data$Mx <- .data[[vvar$deaths]] / .data[[vvar$population]]
+    deaths <- vital_var_list(.data)$deaths
+    exposure <- exposure_var(.data)
+    if (!is.null(deaths) && !is.null(exposure)) {
+      # Compute Mx from deaths and exposures
+      .data$Mx <- .data[[deaths]] / .data[[exposure]]
       mortality <- "Mx"
     } else {
       stop("Mortality variable not found in data")
@@ -93,13 +95,18 @@ life_table <- function(.data, mortality) {
 
 # keep contains the columns of dt to return alongside the life table
 lt <- function(dt, sex, age, mortality, keep = age) {
-  # Order by age
   dt <- dt[order(dt[[age]]), ]
+  tibble::new_tibble(c(
+    lt_columns(dt[[mortality]], dt[[age]], sex[1]),
+    as.list(dt[keep])
+  ))
+}
 
-  # Grab information from tibble
-  mx <- dt[[mortality]]
-  sex <- tolower(sex[1])
-  ages <- sort(round(unique(dt[[age]])))
+# Life table columns for one series, given its mortality rates in order of age.
+# Returns a list, which is much faster than a tibble when called repeatedly.
+lt_columns <- function(mx, age, sex) {
+  sex <- tolower(sex)
+  ages <- sort(round(unique(age)))
   startage <- ages[1]
   widths <- diff(ages)
   # Abridged ages are 0, 1, 5, 10, ...
@@ -123,23 +130,15 @@ lt <- function(dt, sex, age, mortality, keep = age) {
     )
   }
 
+  # Interpolate missing rates
+  mx <- fill_mx(mx, age)
+
   # Set a0
-  if (startage == 0L) {
-    a0 <- dplyr::case_when(
-      sex == "female" ~ 0.35 + (mx[1] < 0.107) * (-0.297 + 2.8 * mx[1]),
-      sex == "male" ~ 0.33 + (mx[1] < 0.107) * (-0.285 + 2.684 * mx[1]),
-      TRUE ~ 0.34 + (mx[1] < 0.107) * (-0.291 + 2.742 * mx[1])
-    )
-  } else {
-    a0 <- 0.5
-  }
+  a0 <- if (startage == 0L) infant_ax(mx[1], sex) else 0.5
 
   # Compute width of each age group
-  nn <- NROW(dt)
+  nn <- length(mx)
   nx <- c(widths, Inf)
-
-  # Interpolate missing rates
-  mx <- fill_mx(mx, dt[[age]])
 
   # Set remaining ax values
   if (agegroup == 1L) {
@@ -199,8 +198,7 @@ lt <- function(dt, sex, age, mortality, keep = age) {
   } else {
     rx <- c(Lx[1] / lx[1])
   }
-  # Return the results in a tibble
-  result <- tibble::tibble(
+  list(
     mx = mx,
     qx = qx,
     lx = lx,
@@ -211,10 +209,21 @@ lt <- function(dt, sex, age, mortality, keep = age) {
     rx = rx,
     nx = nx,
     ax = ax
-  ) |>
-    dplyr::bind_cols(dt[keep])
+  )
+}
 
-  return(result)
+# Average years lived at age 0 by those dying, given their mortality rates and sexes
+infant_ax <- function(mx, sex) {
+  low <- mx < 0.107
+  ifelse(
+    sex %in% "female",
+    0.35 + low * (-0.297 + 2.8 * mx),
+    ifelse(
+      sex %in% "male",
+      0.33 + low * (-0.285 + 2.684 * mx),
+      0.34 + low * (-0.291 + 2.742 * mx)
+    )
+  )
 }
 
 # Fill missing mortality rates by linear interpolation of log rates between

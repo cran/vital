@@ -1,12 +1,17 @@
 # Function to collapse upper ages into a single age group
 
-#' Collapse upper ages into a single age group. Counts are summed while
-#' rates are recomputed where possible.
+#' Collapse upper ages into a single age group
+#'
+#' Counts are summed while rates are recomputed where possible.
 #' @details If the object includes deaths,
-#' population and mortality rates, then deaths and population are summed and
-#' mortality rates are recomputed as deaths/population. But if the object contains
-#' mortality rates but not deaths and population, then the last rate remains
-#' unchanged (and a warning is generated).
+#' exposures and mortality rates, then deaths and exposures are summed and
+#' mortality rates are recomputed as deaths/exposures. The population variable is used
+#' if there is no exposure variable (see [vital_vars()]). But if the object contains
+#' mortality rates but neither exposures nor population, then the last rate remains
+#' unchanged (and a warning is generated). Rates are identified using the mortality
+#' and fertility variables of the object, or by names such as `Mortality`, `mx`,
+#' `Fertility` or `fx`. Any other numeric variables are assumed to be counts.
+#' Fertility rates can be per woman or per 1000 women.
 #'
 #' @param .data A vital object including an age variable
 #' @param max_age Maximum age to include in the collapsed age group.
@@ -31,25 +36,29 @@ collapse_ages <- function(.data, max_age = 100) {
   # Keys including age
   keys <- tsibble::key_vars(.data)
   age <- attr_data$age
+  if (is.null(age)) {
+    stop("No age variable found")
+  }
   if (!(max_age %in% .data[[age]])) {
     stop("max_age must be one of the ages in .data")
   }
   keys_noage <- non_age_keys(.data)
 
   # Identify other columns
-  pop <- attr_data$population
+  pop <- exposure_var(.data)
   deaths <- attr_data$deaths
   births <- attr_data$births
-  sex <- attr_data$sex
-  rates <- find_measures(.data, c("mx", "mortality", "fx", "fertility", "rate"))
+  mortality <- find_rates(.data, "mortality", c("mx", "mortality"))
+  fertility <- find_rates(.data, "fertility", c("fx", "fertility"))
+  rates <- unique(c(mortality, fertility, find_measures(.data, "rate")))
 
   # Compute death and birth counts if they are missing
   for (i in rates) {
     if (!is.null(pop)) {
-      if (tolower(i) %in% c("mx", "mortality") && is.null(deaths)) {
+      if (i %in% mortality && is.null(deaths)) {
         .data[[".Deaths"]] <- .data[[i]] * .data[[pop]]
         deaths <- ".Deaths"
-      } else if (tolower(i) %in% c("fx", "fertility") && is.null(births)) {
+      } else if (i %in% fertility && is.null(births)) {
         .data[[".Births"]] <- .data[[i]] * .data[[pop]]
         births <- ".Births"
       }
@@ -80,15 +89,16 @@ collapse_ages <- function(.data, max_age = 100) {
 
   # Recompute rates where possible
   for (i in rates) {
-    if (tolower(i) %in% c("mx", "mortality")) {
+    if (i %in% mortality) {
       counts <- deaths
-    } else if (tolower(i) %in% c("fx", "fertility")) {
+    } else if (i %in% fertility) {
       counts <- births
     } else {
       counts <- NULL
     }
     if (!is.null(pop) && !is.null(counts)) {
-      collapsed[[i]][upper_ages] <- collapsed[[counts]][upper_ages] /
+      per <- if (i %in% fertility) fertility_units(.data, i, pop, counts) else 1
+      collapsed[[i]][upper_ages] <- per * collapsed[[counts]][upper_ages] /
         collapsed[[pop]][upper_ages]
     } else {
       # Rates were truncated, so keep the value at max_age
@@ -97,18 +107,23 @@ collapse_ages <- function(.data, max_age = 100) {
   }
 
   # Return result
-  return(as_vital(
-    collapsed,
-    .age = age,
-    .sex = sex,
-    .deaths = deaths,
-    .births = births,
-    .population = pop,
-    reorder = TRUE
-  )[, colnames])
+  restore_vital(collapsed, attr_data, reorder = TRUE)[, colnames]
+}
+
+# Fertility rates can be per woman or per 1000 women. The latter imply about 1000
+# times as many births as observed, so anything well above 1 is per 1000.
+fertility_units <- function(.data, fertility, exposure, births) {
+  expected <- .data[[fertility]] * .data[[exposure]]
+  observed <- .data[[births]]
+  ok <- !is.na(expected) & !is.na(observed)
+  if (sum(expected[ok]) > 30 * sum(observed[ok])) 1000 else 1
 }
 
 collapse_age_vector <- function(x, ages, max_age, truncate = FALSE) {
+  # Nothing to collapse if this group has no older ages
+  if (!any(ages >= max_age)) {
+    return(x)
+  }
   if (is.numeric(x)) {
     # Truncate age and rate variables, and sum others
     if (truncate) {

@@ -159,10 +159,10 @@ test_that("life_table computes rates from deaths and population when needed", {
   nor <- norway_mortality |>
     dplyr::filter(Year == 2000, Sex == "Female", Age < 100)
   from_counts <- life_table(dplyr::select(nor, -Mortality))
-  expect_equal(from_counts$mx, nor$Deaths / nor$Population)
+  expect_equal(from_counts$mx, nor$Deaths / nor$Exposures)
   expect_equal(
     from_counts$ex,
-    life_table(dplyr::mutate(nor, Mortality = Deaths / Population))$ex
+    life_table(dplyr::mutate(nor, Mortality = Deaths / Exposures))$ex
   )
   expect_error(
     life_table(dplyr::select(nor, -Mortality) |> as_vital(.deaths = NULL)),
@@ -197,4 +197,21 @@ test_that("life_table rejects unsupported age groups", {
     dplyr::filter(Year == 2000, Sex == "Female") |>
     as_vital(.age = NULL)
   expect_error(life_table(no_age), "No age variable found")
+})
+
+test_that("a missing infant mortality rate is interpolated", {
+  nf <- norway_mortality |> dplyr::filter(Sex == "Female", Year == 2000)
+  filled <- dplyr::mutate(nf, Mortality = replace(Mortality, Age == 0, Mortality[Age == 1]))
+  nf <- dplyr::mutate(nf, Mortality = replace(Mortality, Age == 0, NA))
+  expect_warning(ex <- life_expectancy(nf)$ex, "interpolated")
+  expect_equal(ex, life_expectancy(filled)$ex)
+})
+
+test_that("life_table() and net_migration() ignore grouping", {
+  nor <- norway_mortality |>
+    dplyr::filter(Year > 2020, Sex != "Total")
+  grouped <- dplyr::group_by(nor, Sex)
+  expect_equal(life_table(grouped), life_table(nor))
+  births <- norway_births |> dplyr::filter(Year > 2020, Sex != "Total")
+  expect_equal(net_migration(grouped, births), net_migration(nor, births))
 })

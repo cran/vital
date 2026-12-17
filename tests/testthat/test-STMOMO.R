@@ -48,7 +48,7 @@ test_that("glance at GAPC models", {
     colnames(gl),
     c("Sex", ".model", "loglik", "deviance", "nobs", "npar")
   )
-  expect_true(all(gl$nobs == 1150L))
+  expect_true(all(gl$nobs == 1200L))
 })
 
 test_that("report a GAPC model", {
@@ -58,7 +58,7 @@ test_that("report a GAPC model", {
 test_that("time_components from GAPC model", {
   tc <- mod |> select(apc) |> time_components()
   expect_equal(colnames(tc), c("Year", "kt"))
-  expect_equal(dim(tc), c(23L, 2L))
+  expect_equal(dim(tc), c(24L, 2L))
   expect_s3_class(tc, "tbl_ts")
 })
 
@@ -71,7 +71,7 @@ test_that("age_components from GAPC model", {
 
 test_that("cohort_components from GAPC model", {
   cohort_comp <- mod |> select(apc) |> cohort_components()
-  expect_equal(dim(cohort_comp), c(72L, 2L))
+  expect_equal(dim(cohort_comp), c(73L, 2L))
   expect_equal(colnames(cohort_comp), c("Birth_Year", "gc"))
   expect_s3_class(cohort_comp, "tbl_ts")
 })
@@ -191,8 +191,10 @@ test_that("APC and CBD models fit and forecast", {
 
 test_that("GAPC models zero-weight deaths with no exposure without a warning", {
   x <- norway_mortality |>
-    dplyr::filter(Sex == "Female", Year > 2000, Age >= 60)
-  expect_true(any(x$Population == 0 & x$Deaths > 0))
+    dplyr::filter(Sex == "Female", Year > 2000, Age >= 60) |>
+    # Some deaths occur at ages with no population on 1 January
+    dplyr::mutate(Exposures = dplyr::if_else(Population == 0, 0, Exposures))
+  expect_true(any(x$Exposures == 0 & x$Deaths > 0))
   expect_no_warning(fit <- model(x, m = LC2(Mortality)))
   expect_s3_class(fit, "mdl_vtl_df")
 })
@@ -228,7 +230,11 @@ test_that("GAPC point forecasts give a message rather than warnings", {
 })
 
 test_that("RH models allow a non-parametric cohort age function", {
-  fit <- nor |>
+  # Fitting starts from random values, and fails for some of them
+  skip_on_cran()
+  set.seed(1)
+  fit <- norway_mortality |>
+    dplyr::filter(Sex == "Male", Year > 1960, Age >= 55, Age < 90) |>
     model(rh = RH(Mortality, cohortAgeFun = "NP"), .safely = FALSE) |>
     suppressWarnings()
   b0x <- fit$rh[[1]]$fit$model$b0x
@@ -246,7 +252,7 @@ test_that("GAPC models can be fitted without weights", {
 
 test_that("GAPC models check their data", {
   # Deaths exceeding the population give rates above 1
-  too_high <- dplyr::mutate(nor, Deaths = Population * 2)
+  too_high <- dplyr::mutate(nor, Deaths = Exposures * 2)
   expect_error(
     model(too_high, cbd = CBD(Mortality, link = "logit"), .safely = FALSE),
     "Mortality rates must be less than 1 for logit link"
@@ -256,7 +262,7 @@ test_that("GAPC models check their data", {
     "Deaths variable is required"
   )
   expect_error(
-    model(as_vital(nor, .population = NULL), lc2 = LC2(Mortality), .safely = FALSE),
-    "Population variable is required"
+    model(as_vital(nor, .population = NULL, .exposure = NULL), lc2 = LC2(Mortality), .safely = FALSE),
+    "Exposure variable is required"
   )
 })

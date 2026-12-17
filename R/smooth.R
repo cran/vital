@@ -5,9 +5,16 @@
 #' information about the smoothed variable: usually `.smooth` containing the
 #' smoothed values, and `.smooth_se` containing the corresponding standard errors.
 #'
-#' `smooth_mortality()` use penalized regression splines applied to log mortality
+#' `smooth_mortality()` uses penalized regression splines applied to log mortality
 #' with a monotonicity constraint above age `b`. The methodology is based on Wood (1994).
-#' `smooth_fertility()` uses weighted regression B-splines with a concavity constraint,
+#' If `.data` has an exposure or population variable (see [vital_vars()]), the curves maximise the
+#' penalized Poisson likelihood of the deaths (rate times exposure), so ages with
+#' no deaths are included in the fit. Otherwise, the log rates are smoothed directly,
+#' with rates of zero replaced by half the smallest positive rate.
+#' `smooth_fertility()` uses penalized regression splines applied to log fertility with a
+#' concavity constraint, maximising the penalized Poisson likelihood of the births (rate
+#' times exposure). Rates can be per woman or per 1000 women. If there is neither
+#' variable, weighted regression B-splines with a concavity constraint are used instead,
 #' based on He and Ng (1999). The function `smooth_loess()` uses locally quadratic
 #' regression, while `smooth_spline()` uses penalized regression splines.
 #' @param .data A vital object
@@ -15,9 +22,10 @@
 #' @param age_spacing Spacing between ages for smoothed vital. Default is 1.
 #' @param power Power transformation for age variable before smoothing. Default is 0.4 (for mortality data).
 #' @param b Lower age for monotonicity. Above this, the smooth curve is assumed to be monotonically increasing.
-#' @param k Number of knots to use for penalized regression spline estimate.
+#' @param k Number of knots to use for penalized regression spline estimate. For `smooth_mortality()`, this is
+#' reduced if there are fewer ages than knots.
 #' @param span Span for loess smooth.
-#' @param lambda Penalty for constrained regression spline.
+#' @param lambda Penalty for constrained regression spline. Only used if `.data` has no exposure or population variable.
 #' @return vital with added columns containing smoothed values and their standard errors
 #' @references Hyndman, R.J., and Ullah, S. (2007) Robust forecasting of
 #' mortality and fertility rates: a functional data approach.
@@ -68,7 +76,7 @@ smooth_spline_x <- function(data, var, age_spacing, age, popvar, k = -1) {
 ## Divides age into three sections: 0-a, a-b and b+
 ## Will interpolate first period (0-a)
 ## Will smooth second period (a-b)
-## For third period (b+) it uses montonically increasing smooths if monotonic TRUE
+## For third period (b+) it uses monotonically increasing smooths if monotonic TRUE
 
 #' @rdname smooth_vital
 #' @export
@@ -101,29 +109,35 @@ smooth_mortality_x <- function(
   power = 0.4,
   k = 30
 ) {
-  x <- data[[age]]
-  x_trans <- x^power
+  x_trans <- data[[age]]^power
   age_grid <- seq(min(data[[age]]), max(data[[age]]), by = age_spacing)
   xgrid <- age_grid^power
-
   y <- data[[var]]
-  # Replace 0 rates with half of smallest available
-  y[y == 0] <- min(y[y > 0], na.rm = TRUE) / 2
-  y_trans <- log(y)
+  # There cannot be more knots than ages used in the fit
+  exposure <- if (is.null(popvar)) y else data[[popvar]]
+  k <- min(k, sum(!is.na(y) & !is.na(exposure) & exposure > 0))
+
   if (is.null(popvar)) {
-    pop <- rep(1, NROW(data))
+    # Replace 0 rates with half of smallest available
+    y[y == 0] <- min(y[y > 0], na.rm = TRUE) / 2
+    smooth.fit <- smooth.monotonic(
+      x_trans,
+      log(y),
+      b^power,
+      w = smooth_weights(data[[var]], rep(1, NROW(data)), lambda = 0),
+      k = k,
+      newx = xgrid
+    )
   } else {
-    pop <- data[[popvar]]
+    smooth.fit <- smooth_poisson(
+      x_trans,
+      deaths = y * data[[popvar]],
+      exposure = data[[popvar]],
+      b = b^power,
+      k = k,
+      newx = xgrid
+    )
   }
-  weights <- smooth_weights(data[[var]], pop, lambda = 0)
-  smooth.fit <- smooth.monotonic(
-    x_trans,
-    y_trans,
-    b^power,
-    w = weights,
-    k = k,
-    newx = xgrid
-  )
   out <- tibble(
     age = age_grid,
     .smooth = exp(as.vector(smooth.fit$fit)),
@@ -155,15 +169,25 @@ smooth_fertility_x <- function(
 ) {
   y <- data[[var]]
   x <- data[[age]]
-  y_trans <- log(y + 0.0000001)
   age_grid <- seq(min(data[[age]]), max(data[[age]]), by = age_spacing)
   if (is.null(popvar)) {
-    pop <- rep(1, NROW(data))
+    weights <- smooth_weights(y, rep(1, NROW(data)), lambda = 0)
+    smooth_y <- fert.curve(x, log(y + 0.0000001), weights, lambda, age_grid)
   } else {
-    pop <- data[[popvar]]
+    births <- y * data[[popvar]]
+    usable <- !is.na(births) & data[[popvar]] > 0
+    # There cannot be more births than women, so rates must be per 1000 women
+    per <- if (sum(births[usable]) > sum(data[[popvar]][usable])) 1000 else 1
+    smooth_y <- smooth_poisson(
+      x,
+      deaths = births / per,
+      exposure = data[[popvar]] / per,
+      k = max(min(sum(usable), 30), 4),
+      newx = age_grid,
+      constraint = "concave"
+    )
+    smooth_y$se <- smooth_y$se.fit
   }
-  weights <- smooth_weights(data[[var]], pop, lambda = 0)
-  smooth_y <- fert.curve(x, y_trans, weights, lambda, age_grid)
   out <- tibble(
     age = age_grid,
     .smooth = exp(smooth_y$fit),
@@ -311,6 +335,118 @@ smooth.monotonic <- function(x, y, b, k = -1, w = NULL, newx = x) {
   ))
 }
 
+# Smooth log rates against x by maximising the penalized Poisson
+# likelihood of the deaths (or births) given the exposures, with the curve constrained to
+# be increasing for x > b, or to be concave everywhere (when b is ignored).
+# Returns the fit and its standard errors at newx.
+smooth_poisson <- function(x, deaths, exposure, b, k = -1, newx = x,
+                           constraint = c("increasing", "concave")) {
+  constraint <- match.arg(constraint)
+  keep <- !is.na(deaths) & !is.na(exposure) & exposure > 0
+  x <- x[keep]
+  deaths <- deaths[keep]
+  exposure <- exposure[keep]
+  if (sum(deaths) <= 0) {
+    # Log rates cannot be estimated without any deaths
+    return(list(fit = rep(NA_real_, length(newx)), se.fit = rep(NA_real_, length(newx))))
+  }
+
+  # Unconstrained fit, with the smoothing parameter chosen by REML. Deaths are
+  # rates times population, so need not be integers as poisson() requires.
+  # With scale = 1, quasipoisson() has the same likelihood.
+  fit <- mgcv::gam(
+    deaths ~ s(x, k = k) + offset(log(exposure)),
+    family = stats::quasipoisson(),
+    scale = 1,
+    method = "REML"
+  )
+  # With no offset, so these give the log rates
+  lpmatrix <- function(x) {
+    mgcv::predict.gam(fit, data.frame(x = x, exposure = 1), type = "lpmatrix")
+  }
+  # Each row of A multiplied by the coefficients must be non-negative
+  if (constraint == "concave") {
+    # Minus the second derivatives of the curve, and a concave starting curve
+    h <- diff(range(x)) / 1000
+    xc <- seq(min(x) + h, max(x) - h, length.out = 201)
+    A <- (2 * lpmatrix(xc) - lpmatrix(xc - h) - lpmatrix(xc + h)) / h^2
+    start <- -((x - mean(x)) / diff(range(x)))^2
+  } else if (max(x) > b) {
+    # Gradients of the curve, and an increasing starting line
+    xc <- seq(b, max(x), length.out = 201)
+    A <- (lpmatrix(xc + 1e-6) - lpmatrix(xc)) / 1e-6
+    start <- (x - mean(x)) / diff(range(x))
+  } else {
+    A <- NULL
+  }
+  if (!is.null(A) && any(A %*% fit$coefficients < 0)) {
+    fit$coefficients <- constrain_poisson(fit, deaths, exposure, A, start)
+  }
+  X <- lpmatrix(newx)
+  list(
+    fit = drop(X %*% fit$coefficients),
+    se.fit = sqrt(rowSums((X %*% fit$Vp) * X))
+  )
+}
+
+# Coefficients of a Poisson gam with a single smooth of x, refitted with the same
+# smoothing parameter subject to A %*% coefficients >= 0. The curve given by
+# start must satisfy the constraints.
+# Uses iteratively reweighted least squares, halving any step that does not
+# reduce the penalized deviance, so that it cannot diverge.
+constrain_poisson <- function(fit, deaths, exposure, A, start) {
+  X <- stats::model.matrix(fit)
+  smooth <- fit$smooth[[1]]
+  penalized <- smooth$first.para:smooth$last.para
+  penalized_deviance <- function(p) {
+    mu <- exposure * exp(drop(X %*% p))
+    log_ratio <- ifelse(deaths > 0, deaths * log(deaths / mu), 0)
+    2 * sum(log_ratio - (deaths - mu)) +
+      fit$sp * drop(p[penalized] %*% smooth$S[[1]] %*% p[penalized])
+  }
+  # Feasible starting parameters
+  start <- qr.coef(qr(X), log(sum(deaths) / sum(exposure)) + start)
+  start[is.na(start)] <- 0
+  p <- start
+  objective <- penalized_deviance(p)
+  for (iter in seq_len(100)) {
+    eta <- drop(X %*% p)
+    mu <- exposure * exp(eta)
+    proposal <- mgcv::pcls(list(
+      y = eta + (deaths - mu) / mu,
+      w = mu,
+      X = X,
+      C = matrix(0, 0, 0),
+      S = smooth$S,
+      off = smooth$first.para - 1,
+      sp = fit$sp,
+      p = start,
+      Ain = A,
+      bin = rep(0, NROW(A))
+    ))
+    # Any point between two feasible points is also feasible
+    step <- proposal - p
+    improvement <- -Inf
+    for (halving in 0:20) {
+      new_p <- p + step / 2^halving
+      new_objective <- penalized_deviance(new_p)
+      if (is.finite(new_objective) && new_objective < objective) {
+        improvement <- objective - new_objective
+        break
+      }
+    }
+    if (improvement <= 0) {
+      break
+    }
+    p <- new_p
+    objective <- new_objective
+    if (improvement < 1e-7 * (abs(objective) + 0.1)) {
+      break
+    }
+  }
+  p
+}
+
 smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
   if (rlang::quo_is_missing(enquo(.var))) {
     stop(
@@ -327,6 +463,7 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
       ".data already contains a variable named '.smooth_se'. Please rename it or remove it before smoothing."
     )
   }
+  .data <- ungroup(.data)
   # Index variable
   index <- tsibble::index_var(.data)
   # Keys including age
@@ -336,7 +473,7 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
   if (is.null(age)) {
     stop("No age variable found")
   }
-  pop <- attrx$population
+  pop <- exposure_var(.data)
   # Drop Age as a key and nest results
   keys_noage <- non_age_keys(.data)
   # Turn .var into character
@@ -369,16 +506,7 @@ smooth_vital <- function(.data, .var, age_spacing, smooth_fn, ...) {
   out <- left_join(out, as_tibble(.data), by = c(index, keys_noage, age))
   cols <- c(colnames(.data), ".smooth", ".smooth_se")
   out[cols] |>
-    as_vital(
-      index = index,
-      key = all_of(keys),
-      .age = age,
-      .sex = attrx$sex,
-      .population = attrx$population,
-      .deaths = attrx$deaths,
-      .births = attrx$births,
-      reorder = TRUE
-    )
+    restore_vital(attrx, index = index, key = all_of(keys), reorder = TRUE)
 }
 
 # Weights for smoothing rates, inversely proportional to their variances on

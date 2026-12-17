@@ -38,7 +38,7 @@ library(ggplot2)
 
 ## vital objects
 
-The basic data object is a `vital`, which is a time-indexed tibble that contains vital statistics such as births, deaths, population counts, and mortality and fertility rates.
+The basic data object is a `vital`, which is a time-indexed tibble that contains vital statistics such as births, deaths, population counts, exposures, and mortality and fertility rates.
 
 We will use Norwegian data in the following examples. First, let's remove the "Total" Sex category and collapse the upper ages into a final age group of 100+.
 
@@ -59,6 +59,8 @@ index_var(nor)
 key_vars(nor)
 vital_vars(nor)
 ```
+
+The population variable contains the population on 1 January, and is used by `net_migration()` and `generate_population()`. The exposure variable contains the exposure to risk (often approximated by the mid-year population), and is used when computing rates, smoothing, and fitting some models. If there is no exposure variable, the population is used instead. When creating a vital object using `vital()` or `as_vital()`, these are specified using the `.population` and `.exposure` arguments.
 
 ## Plots
 
@@ -148,7 +150,7 @@ age_components(lc)
 time_components(lc)
 ```
 
-Forecasts are obtained using the `forecast()` function
+Forecasts are obtained using the `forecast()` function.
 
 ```{r lc5}
 # Forecasts from Lee-Carter model
@@ -193,7 +195,7 @@ time_components(fdm)
 
 ## Coherent functional data models
 
-A coherent functional data model [@hby], is obtained by first computing the sex-products and sex-ratios of the smoothed mortality data. Then a functional data model is fitted to the smoothed data, forecasts are obtained, and the product/ratio transformation is reversed. The following code shows the steps.
+A coherent functional data model [@hby] is obtained by first computing the sex-products and sex-ratios of the smoothed mortality data. Then a functional data model is fitted to the smoothed data, forecasts are obtained, and the product/ratio transformation is reversed. The following code shows the steps.
 
 ```{r coherent}
 fdm_coherent <- nor |>
@@ -222,7 +224,7 @@ benchmarks |>
   forecast(h = 10)
 ```
 
-Generalized age-period-cohort (GAPC) models [@stmomo] are fitted using the StMoMo package. These include `LC2()` (an alternative Lee-Carter model that allows zero rates), `CBD()`, `APC()`, `RH()`, `M7()`, `PLAT()`, and the general `GAPC()` function. They are fitted to the deaths and population variables, and require annual data. For example, the Cairns-Blake-Dowd model is designed for older ages.
+Generalized age-period-cohort (GAPC) models [@stmomo] are fitted using the StMoMo package. These include `LC2()` (an alternative Lee-Carter model that allows zero rates), `CBD()`, `APC()`, `RH()`, `M7()`, `PLAT()`, and the general `GAPC()` function. They are fitted to the deaths and exposure variables, and require annual data. For example, the Cairns-Blake-Dowd model is designed for older ages.
 
 ```{r cbd, fig.cap="", fig.alt="Components of the Cairns-Blake-Dowd model for mortality in Norway."}
 cbd <- nor |>

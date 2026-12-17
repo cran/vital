@@ -8,11 +8,12 @@ net_migration(deaths, births)
 }
 \arguments{
 \item{deaths}{A vital object containing at least a time index, age,
-population at 1 January, and death rates.}
+population at 1 January, and death rates. The population must be the population variable
+of the object (see \code{\link[=vital_vars]{vital_vars()}}), which can be set using \code{as_vital(.population = )}.
+Mid-year exposures should not be used.}
 
 \item{births}{A vital object containing at least a time index and number of births per time period.
-It is assumed that
-the population variable is the same as in the deaths object, and that the same keys other than age
+It is assumed that the same keys other than age
 are present in both objects.}
 }
 \value{

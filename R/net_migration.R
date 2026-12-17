@@ -1,10 +1,11 @@
 #' Calculate net migration from a vital object
 #'
 #' @param deaths A vital object containing at least a time index, age,
-#' population at 1 January, and death rates.
+#' population at 1 January, and death rates. The population must be the population variable
+#' of the object (see [vital_vars()]), which can be set using `as_vital(.population = )`.
+#' Mid-year exposures should not be used.
 #' @param births A vital object containing at least a time index and number of births per time period.
-#' It is assumed that
-#' the population variable is the same as in the deaths object, and that the same keys other than age
+#' It is assumed that the same keys other than age
 #' are present in both objects.
 #' @return A vital object containing population, estimated deaths (not actual deaths) and net migration.
 #' Net migration at age x in year t is for the cohort aged x at the end of year t (on 1 January
@@ -28,6 +29,8 @@ net_migration <- function(deaths, births) {
   # Stop if not vital objects
   stopifnot(inherits(deaths, "vital"))
   stopifnot(inherits(births, "vital"))
+  deaths <- ungroup(deaths)
+  births <- ungroup(births)
   # Get keys and index variables
   death_keys <- key_vars(deaths)
   death_idx <- index_var(deaths)
@@ -42,7 +45,7 @@ net_migration <- function(deaths, births) {
     deathsvar <- "Deaths"
   }
   agevar <- dvvar$age
-  popvar <- dvvar$population
+  popvar <- population_var(deaths)
   birthsvar <- bvvar$births
   bpopvar <- bvvar$population
 
